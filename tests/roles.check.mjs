@@ -1,7 +1,7 @@
 // Checks every role file's tool lines. Three kinds of role:
 //   fixed (architect, grader, reviewer): a `tools:` allowlist of reading, search, shell and the crew tools, nothing else;
 //   listed (developer, qa): a `tools:` allowlist of their own tools plus the connector servers they use, by name.
-//     Not an open list: the names of every tool in reach cost about 37,000 tokens at each start (measured);
+//     Not an open list: the names of every tool in reach cost about 32,000 tokens at each start (measured);
 //   open (pm, designer): no allowlist, since trackers, chat and design connectors have a different name for every
 //     user; denied editing, publishing and the app's own surfaces. They run once per run.
 // No role may start agents or drive the run's rail. Plain node, because `claude plugin test` cannot read files:

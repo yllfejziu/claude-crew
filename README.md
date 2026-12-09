@@ -79,7 +79,7 @@ A role pays for every tool it carries, on every step, so each role file in `agen
 | QA | `agents/qa.md` | reading, search, shell, and these servers: the browser, Claude in Chrome, the iOS simulator, `playwright`, `supabase`, `firebase`, `sentry` |
 | PM, Designer | `agents/pm.md`, `designer.md` | everything the session has, except editing files, publishing artifacts and the app's own surfaces |
 
-A server on a role's line that you don't have is skipped. A tool is loaded only when a role needs it, but the role is told the name of every tool in its reach at the start, and those names are what costs: every connector in reach adds about 37,000 tokens (measured below). So the five roles that work on the code name their servers, and PM and Designer, which read trackers, chat and designs under whatever name your connectors have and run once per run, keep everything.
+A server on a role's line that you don't have is skipped. A tool is loaded only when a role needs it, but the role is told the name of every tool in its reach at the start, and those names are what costs: every connector in reach adds about 32,000 tokens here (measured below). So the five roles that work on the code name their servers, and PM and Designer, which read trackers, chat and designs under whatever name your connectors have and run once per run, keep everything.
 
 **When a role must use a connector that is not on its line**, two ways. For one task: the lead has every tool, reads the Figma frame, the table or the card itself and puts what the role needs in its brief (the skill tells it to). For good: add `mcp__<server>__*` to the `tools:` line of that role's file. `/mcp` lists your servers; a connector added on claude.ai can have an id for its server name, and a server that a plugin ships is named `plugin_<plugin>_<server>`. There is no setting for this, because Claude Code fixes an agent's tools when it loads the agent file. So the edit lives in your copy of the plugin (a clone you run with `--plugin-dir`, or a fork you install from), and an update of the plugin replaces the file.
 
@@ -96,13 +96,13 @@ The same measurement with tool lists, in the same setup:
 | Reviewer | 18,162 (was 86,298) | 6 (was 54) | 0 (was about 700) |
 | Grader | 12,817 | 5 | 0 |
 | Architect | 16,702 | 5 | 0 |
-| QA, browser and simulator only | 31,220 | 28 | 23 |
-| Developer, docs server only | 33,413 | 13 | 5 |
-| Developer, every connector in reach | 70,267 | 19 | about 660 |
+| QA | 31,746 | 28 | 71 |
+| Developer | 38,637 | 11 | 96 |
+| Developer, if it had every connector in reach | 70,267 | 19 | about 660 |
 | PM | 72,242 | 39 | about 720 |
 | Designer | 72,604 | 40 | about 700 |
 
-The two developer rows are the lesson: six more tools in full, and 37,000 more tokens, nearly all of it the list of names. Developer and QA now sit between their two rows, depending on which of their named servers you have.
+The two developer rows are the lesson: with every connector in reach it carries eight more tools in full and about 32,000 more tokens, nearly all of it the list of names. Its own line names four servers present in this setup (Figma, Firebase, Supabase, the simulator), and that costs about 5,000 tokens over naming none.
 
 The same small bug fix run twice on a demo repo, before and after (version 0.3.0 against 1.0.0, both a first-try pass): the roles cost $4.31 and then $2.15, the whole run $5.97 and then $3.99. The lead's own cost did not fall.
 
