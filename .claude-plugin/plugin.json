@@ -1,0 +1,41 @@
+{
+  "name": "crew",
+  "version": "0.3.0",
+  "description": "A product crew for a coding task: PM, Designer, Architect, Developer, Reviewer, QA and Grader agents that a lead runs with /crew:run, with a grading loop and a live board of every agent's work, tokens and cost.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "autoOpenBoard": {
+      "type": "boolean",
+      "title": "Open the board when a run starts",
+      "description": "The crew board opens beside the chat when the lead starts a run. /crew-board shows or hides it any time.",
+      "default": true
+    },
+    "runsFolder": {
+      "type": "string",
+      "title": "Where runs are saved",
+      "description": "Each run's task, brief, design, plan, review, QA results, grade and report. Keep it outside your repos.",
+      "default": "~/.claude/crew/runs"
+    },
+    "timeZone": {
+      "type": "string",
+      "title": "Time zone",
+      "description": "An IANA zone for the board's times and the run folders' names, for example Europe/Vienna. Leave empty to use this computer's own zone.",
+      "default": ""
+    },
+    "timeLabel": {
+      "type": "string",
+      "title": "Word shown after times",
+      "description": "A short word after the board's times, for example the place whose time it is. Leave empty for none.",
+      "default": ""
+    },
+    "notes": {
+      "type": "string",
+      "title": "Standing notes for every role",
+      "description": "Text every crew role gets with its brief: where your tracker reader script lives, rules that hold in all your repos. Leave empty for none.",
+      "default": ""
+    }
+  },
+  "author": {
+    "name": "Yll Fejziu"
+  }
+}

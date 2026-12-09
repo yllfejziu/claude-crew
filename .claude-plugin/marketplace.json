@@ -1,0 +1,12 @@
+{
+  "name": "claude-crew",
+  "description": "crew: a product crew of role agents for Claude Code, run with /crew:run.",
+  "owner": { "name": "Yll Fejziu" },
+  "plugins": [
+    {
+      "name": "crew",
+      "source": "./",
+      "description": "A product crew for a coding task: role agents that a lead runs with /crew:run, with a grading loop and a live board of the work, time and cost."
+    }
+  ]
+}

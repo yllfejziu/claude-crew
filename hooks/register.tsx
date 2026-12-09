@@ -1,0 +1,453 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, PluginOptions, Register } from 'claude-code'
+
+import type { AgentRun, Run, Size } from '../types'
+import {
+  EMPTY_RUN,
+  KINDS,
+  activityOf,
+  acted,
+  artifactLabel,
+  artifactName,
+  bandLine,
+  boardAlt,
+  boardLines,
+  boardDrawing,
+  finished,
+  fullStamp,
+  isRunOpen,
+  latestParts,
+  parseSubmission,
+  phaseForRole,
+  phaseSet,
+  runIdOf,
+  setClock,
+  spawned,
+  spent,
+  startRun,
+  statusText,
+  stepped,
+  structuredOf,
+  submitted,
+  type View,
+} from './board'
+
+const PANE = 'crew-board'
+const TITLE = 'Crew'
+const TOOL = 'mcp__crew__'
+
+const runState = atom({ plugin: 'crew', key: 'run' } as const, EMPTY_RUN, { shape: 'run-1' })
+const agentsState = atom({ plugin: 'crew', key: 'agents' } as const, [] as AgentRun[], { shape: 'agents-1' })
+const nowState = atom({ plugin: 'crew', key: 'now' } as const, 0)
+const hiddenState = atom({ plugin: 'crew', key: 'hidden' } as const, '')
+
+type Settings = { autoOpen: boolean; runsFolder: string; timeZone: string; timeLabel: string; notes: string }
+
+function readSettings(options: PluginOptions): Settings {
+  return {
+    autoOpen: options.autoOpenBoard !== false,
+    runsFolder: typeof options.runsFolder === 'string' && options.runsFolder.trim() !== '' ? options.runsFolder.trim() : '~/.claude/crew/runs',
+    timeZone: typeof options.timeZone === 'string' ? options.timeZone : '',
+    timeLabel: typeof options.timeLabel === 'string' ? options.timeLabel : '',
+    notes: typeof options.notes === 'string' ? options.notes.trim().slice(0, 4_000) : '',
+  }
+}
+
+const TONE = { title: undefined, normal: undefined, dim: undefined, ok: '#22C55E', bad: '#EF4444', active: '#A78BFA' } as const
+
+async function viewOf($: EngineInterface): Promise<View> {
+  const [run, agents, ticked] = await Promise.all([read($, runState), read($, agentsState), read($, nowState)])
+  return { run, agents, now: Math.max(ticked, await $.clock.now()) }
+}
+
+async function openBoard($: EngineInterface): Promise<boolean> {
+  const opened = await $.ui.open({ id: PANE, title: TITLE })
+  return opened.isPlaced
+}
+
+/** Redraws durations while anything runs; quiet otherwise. */
+async function tick($: EngineInterface): Promise<void> {
+  const [run, agents] = await Promise.all([read($, runState), read($, agentsState)])
+  const at = await $.clock.now()
+  const isBusy = agents.some(a => a.status === 'running') || (isRunOpen(run) && at - run.startedAt < 3 * 3_600_000)
+  if (isBusy) await update($, nowState, () => at)
+}
+
+async function folderFor($: EngineInterface, settings: Settings): Promise<string> {
+  const home = (await $.env.get('HOME')) ?? ''
+  return settings.runsFolder.replace(/^~(?=\/|$)/, home).replace(/\/+$/, '')
+}
+
+async function startRunCall($: EngineInterface, settings: Settings, input: Record<string, unknown>): Promise<string> {
+  const title = typeof input.title === 'string' ? input.title.trim() : ''
+  const size = input.size === 'S' || input.size === 'M' || input.size === 'L' ? (input.size as Size) : null
+  if (title === '' || size === null) return 'start_run needs a title and a size (S, M or L).'
+  const phases = Array.isArray(input.phases)
+    ? input.phases
+        .filter((p): p is Record<string, unknown> => typeof p === 'object' && p !== null)
+        .map(p => ({ id: String(p.id ?? '').trim(), label: String(p.label ?? p.id ?? '').trim() }))
+        .filter(p => p.id !== '')
+    : []
+  const at = await $.clock.now()
+  const id = runIdOf(title, at)
+  const dir = `${await folderFor($, settings)}/${id}`
+  const task = typeof input.task === 'string' ? input.task : ''
+  const repo = typeof input.repo === 'string' ? input.repo : ''
+  const run = startRun({ title, size, task, repo, phases }, at, dir, id)
+  await $.fs.write(
+    `${dir}/task.md`,
+    [`# ${title}`, '', `- Size: ${size}`, `- Repo: ${repo || 'not given'}`, `- Started: ${fullStamp(at)}`, '', '## Request', '', task || '(not given)', ''].join('\n'),
+  )
+  const before = await read($, runState)
+  const replaced = isRunOpen(before) ? `\nNote: the run "${before.title}" was still open (it has no report). Its folder stays as it is: ${before.dir}` : ''
+  await update($, runState, () => run)
+  // A new run keeps only the agents still working.
+  await update($, agentsState, list => list.filter(a => a.status === 'running'))
+  await update($, nowState, () => at)
+  if (settings.autoOpen) void openBoard($).catch(() => undefined)
+  return [
+    `Run ${id} started. Run folder: ${dir} (outside the repo; roles read and write it only through ${TOOL}read and ${TOOL}submit).`,
+    `Phases: ${run.phases.map(p => `${p.id} (${p.label})`).join(', ')}. Move them with ${TOOL}set_phase.`,
+    `Where the run stands, with times and cost, at any point: ${TOOL}read with kind "status".${replaced}`,
+  ].join('\n')
+}
+
+async function setPhaseCall($: EngineInterface, input: Record<string, unknown>): Promise<string> {
+  const id = typeof input.phase === 'string' ? input.phase.trim() : ''
+  const state = input.state
+  if (state !== 'active' && state !== 'done' && state !== 'failed' && state !== 'skipped' && state !== 'pending') {
+    return 'state must be active, done, failed, skipped or pending.'
+  }
+  const run = await read($, runState)
+  if (run.id === '') return `No crew run is open: start one with ${TOOL}start_run.`
+  const moved = phaseSet(run, id, state, typeof input.note === 'string' ? input.note.slice(0, 200) : '', await $.clock.now())
+  if (typeof moved === 'string') return moved
+  await update($, runState, () => moved)
+  return `ok: ${id} is ${state}`
+}
+
+async function submitCall($: EngineInterface, input: Record<string, unknown>, agentId: string | undefined): Promise<{ text: string; isError: boolean }> {
+  const parsed = parseSubmission(input)
+  if (typeof parsed === 'string') return { text: parsed, isError: true }
+  const run = await read($, runState)
+  if (run.id === '') return { text: `No crew run is open: the lead starts one with ${TOOL}start_run.`, isError: true }
+  const agents = await read($, agentsState)
+  const by = agentId === undefined ? 'lead' : agents.find(a => a.id === agentId)?.role ?? 'agent'
+  const at = await $.clock.now()
+  const name = artifactName(run, parsed.kind, parsed.part)
+  const path = `${run.dir}/${name}.md`
+  const partNote = parsed.part === '' ? '' : ` (${parsed.part})`
+  await $.fs.write(path, `<!-- ${parsed.kind}${partNote} by ${by} · ${fullStamp(at)} -->\n\n${parsed.markdown}\n`)
+  const structured = structuredOf(parsed)
+  if (structured !== null) await $.fs.write(`${run.dir}/${name}.json`, `${JSON.stringify(structured, null, 2)}\n`)
+  const next = await update($, runState, current =>
+    submitted(current, parsed, { kind: parsed.kind, path, summary: parsed.summary, round: current.round, at, by, ...(parsed.part === '' ? {} : { part: parsed.part }) }),
+  )
+  // A finished run keeps the board as text: its times, tokens and cost outlive the session.
+  if (parsed.kind === 'report') await $.fs.write(`${run.dir}/status.md`, `${statusText(await viewOf($))}\n`).catch(() => undefined)
+  const graded = parsed.kind === 'grade' && next.score !== null ? ` Graded ${next.verdict} ${next.score}/100 (round ${next.round}).` : ''
+  return { text: `Saved the ${parsed.kind}${partNote} to ${path}.${graded}`, isError: false }
+}
+
+async function readCall($: EngineInterface, input: Record<string, unknown>, agentId: string | undefined): Promise<string> {
+  const kind = typeof input.kind === 'string' ? input.kind : ''
+  const run = await read($, runState)
+  if (run.id === '') return `No crew run is open: the lead starts one with ${TOOL}start_run.`
+  // The status is the lead's: it carries every role's summary, the developer's included, so no role reads it.
+  if (kind === 'status') return agentId === undefined ? statusText(await viewOf($)) : "The status is the lead's view of the run. Read the artifacts your brief names instead."
+  if (kind === 'task') return await $.fs.read(`${run.dir}/task.md`).catch(() => 'The task file is missing.')
+  // The grader judges the code and the evidence; the developer's own account is kept from it.
+  if (kind === 'build' && agentId !== undefined && (await read($, agentsState)).find(a => a.id === agentId)?.role === 'grader') {
+    return "The grader does not read the developer's account. Grade from the diff, the review and the QA results."
+  }
+  const found = latestParts(run, kind)
+  if (found.length === 0) {
+    const have = [...new Set(run.artifacts.map(a => a.kind))]
+    return `No ${kind} in this run yet. It has: task${have.length > 0 ? `, ${have.join(', ')}` : ''}.`
+  }
+  // Several parts (build streams, a design check beside the code review) come back together, each under its own heading.
+  const textRoom = Math.floor(80_000 / found.length)
+  const dataRoom = Math.floor(20_000 / found.length)
+  const pieces: string[] = []
+  for (const a of found) {
+    const text = await $.fs.read(a.path).catch(() => '')
+    const data = await $.fs.read(a.path.replace(/\.md$/, '.json')).catch(() => '')
+    pieces.push(
+      [found.length > 1 ? `# ${artifactLabel(a)}\n\n` : '', text.slice(0, textRoom), data === '' ? '' : `\nStructured part:\n\`\`\`json\n${data.slice(0, dataRoom)}\n\`\`\``].join(''),
+    )
+  }
+  return pieces.join('\n\n---\n\n')
+}
+
+export const register: Register = (on, options) => {
+  const settings = readSettings(options)
+  setClock(settings.timeZone, settings.timeLabel)
+
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.tool.register({
+      name: 'start_run',
+      description:
+        'Crew lead only (the main session, following the crew:run skill). Starts a crew run: names it, sets its size and phases, and creates its run folder outside the repo. Call once, before spawning crew agents.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'A few words naming the task.' },
+          size: { type: 'string', enum: ['S', 'M', 'L'], description: 'S: one role; M: build, check, grade; L: the full line-up.' },
+          task: { type: 'string', description: "The user's request, word for word." },
+          repo: { type: 'string', description: 'Repo and branch, e.g. "acme/shop-app @ fix/cart-total".' },
+          phases: {
+            type: 'array',
+            description: "The run's phases in order; leave out for the size's default line-up.",
+            items: { type: 'object', properties: { id: { type: 'string' }, label: { type: 'string' } }, required: ['id', 'label'] },
+          },
+        },
+        required: ['title', 'size'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'set_phase',
+      description:
+        "Crew lead only. Moves a phase of the open run on the crew board: active when it starts, done, failed or skipped when it ends. The board times each phase from these moves.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          phase: { type: 'string', description: 'The phase id start_run listed.' },
+          state: { type: 'string', enum: ['active', 'done', 'failed', 'skipped', 'pending'] },
+          note: { type: 'string', description: 'A few words, shown on the board under the rail while the phase is active or failed.' },
+        },
+        required: ['phase', 'state'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'submit',
+      description:
+        "Crew roles: submit your deliverable to the run folder. kind is your role's artifact (brief, design, plan, build, review, qa, grade; the lead's report, which closes the run). " +
+        'markdown is the whole deliverable; summary is 1-3 lines. Briefs add criteria, reviews add findings, QA adds results, the grader adds grade.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: [...KINDS] },
+          part: {
+            type: 'string',
+            description:
+              'Only when the lead gave you one: a short name that keeps your submission apart from another agent\'s of the same kind in this round, e.g. "ios", "backend", "design". Without it, a second submission of a kind replaces the first.',
+          },
+          summary: { type: 'string' },
+          markdown: { type: 'string' },
+          criteria: {
+            type: 'array',
+            description: 'brief: the acceptance criteria.',
+            items: {
+              type: 'object',
+              properties: { id: { type: 'string', description: 'C1, C2, …' }, text: { type: 'string' }, verify: { type: 'string', enum: ['test', 'build', 'device', 'review'] } },
+              required: ['id', 'text', 'verify'],
+            },
+          },
+          findings: {
+            type: 'array',
+            description: 'review: verified findings only; an empty list is a valid review.',
+            items: {
+              type: 'object',
+              properties: {
+                severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'nit'] },
+                title: { type: 'string' },
+                file: { type: 'string' },
+                line: { type: 'integer' },
+                scenario: { type: 'string', description: 'These inputs or this state → this wrong result.' },
+                fix: { type: 'string' },
+                verified: { type: 'boolean' },
+              },
+              required: ['severity', 'title', 'scenario'],
+            },
+          },
+          results: {
+            type: 'array',
+            description: 'qa: one result per criterion.',
+            items: {
+              type: 'object',
+              properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'blocked'] }, evidence: { type: 'string' } },
+              required: ['id', 'status', 'evidence'],
+            },
+          },
+          grade: {
+            type: 'object',
+            description: 'grade: the verdict.',
+            properties: {
+              verdict: { type: 'string', enum: ['pass', 'fail'] },
+              score: { type: 'integer', minimum: 0, maximum: 100 },
+              criteria: {
+                type: 'array',
+                items: { type: 'object', properties: { id: { type: 'string' }, pass: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['id', 'pass', 'evidence'] },
+              },
+              fixes: {
+                type: 'array',
+                description: 'When it fails: what must change, most important first.',
+                items: { type: 'object', properties: { title: { type: 'string' }, detail: { type: 'string' }, file: { type: 'string' } }, required: ['title'] },
+              },
+            },
+            required: ['verdict', 'score', 'criteria'],
+          },
+        },
+        required: ['kind', 'summary', 'markdown'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'read',
+      description:
+        "Crew roles: read the run's task or the latest artifact of a kind (brief, design, plan, build, review, qa, grade, report); where a kind has several parts, all of them. " +
+        'The lead reads kind "status" for where the run stands: phases and their times, each agent, tokens and cost, criteria, findings and grades.',
+      inputSchema: {
+        type: 'object',
+        properties: { kind: { type: 'string', enum: ['task', 'status', ...KINDS] } },
+        required: ['kind'],
+      },
+      isDeferred: false,
+    })
+    await $.command.register({ name: 'crew-board', description: 'Show or hide the crew board: the run, every agent at work, tokens and cost' })
+    // Durations step every 3 s; agent activity still redraws at once.
+    $.clock.every(3_000, () => void tick($).catch(() => undefined))
+    return started
+  })
+
+  on('command.run', { command: 'crew-board' }, async $ => {
+    const isOpen = (await $.ui.panes().catch(() => [])).some(pane => pane.id === PANE)
+    if (isOpen) {
+      await $.ui.close({ id: PANE })
+      return { text: 'Crew board closed.' }
+    }
+    return { text: (await openBoard($)) ? 'Crew board is open.' : 'The crew board opens as soon as the window has room for it.' }
+  })
+
+  // The crew's own tools, and what every subagent is doing: one hook, so the order between them never matters.
+  on('tool.call', async ($, e, next) => {
+    const input = e as unknown as Record<string, unknown>
+    // The crew's own tools are registered at session start, so the typed list of tool names does not carry them.
+    const tool: string = e.tool
+    if (tool === `${TOOL}start_run`) {
+      if (e.agentId !== undefined) return { result: 'Only the lead (the main session) starts a crew run.', isError: true }
+      return { result: await startRunCall($, settings, input) }
+    }
+    if (tool === `${TOOL}set_phase`) {
+      if (e.agentId !== undefined) return { result: 'Only the lead moves phases; submit your deliverable instead.', isError: true }
+      return { result: await setPhaseCall($, input) }
+    }
+    if (tool === `${TOOL}submit`) {
+      const done = await submitCall($, input, e.agentId)
+      return done.isError ? { result: done.text, isError: true } : { result: done.text }
+    }
+    if (tool === `${TOOL}read`) return { result: await readCall($, input, e.agentId) }
+    const agentId = e.agentId
+    const activity = activityOf(e.tool, input)
+    const at = await $.clock.now()
+    if (agentId !== undefined) {
+      await update($, agentsState, list => acted(list, agentId, activity, at)).catch(() => undefined)
+    } else if (isRunOpen(await read($, runState))) {
+      // The lead's own calls: counted, and the latest one shown on its card while no agent is running.
+      await update($, runState, run => ({ ...run, lead: { ...run.lead, tools: (run.lead.tools ?? 0) + 1, lastAt: at, activity } })).catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  on('agent.spawn', async ($, e, next) => {
+    // The user's standing notes reach every crew role with its brief: a tracker reader's path, rules that hold in all their repos.
+    // A resumed agent already has its brief and its place on the rail; the engine ignores a rewrite of a resume anyway.
+    const isResume = e.resume !== undefined
+    const isRole = e.subagentType.startsWith('crew:') && settings.notes !== '' && !isResume
+    const started = await next(isRole ? { ...e, prompt: `${e.prompt}\n\n## Standing notes from the user (they hold for every crew run)\n\n${settings.notes}` } : e)
+    if (started.deny !== undefined || started.agentId === undefined) return started
+    const id = started.agentId
+    const at = await $.clock.now()
+    const roundNow = (await read($, runState)).round
+    await update($, agentsState, list => spawned(list, { id, type: e.subagentType, description: e.description, model: started.model, at, round: roundNow }))
+    const run = await read($, runState)
+    if (isRunOpen(run) && e.subagentType.startsWith('crew:') && !isResume) await update($, runState, current => phaseForRole(current, e.subagentType.slice(5), at))
+    await update($, nowState, () => at)
+    return started
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    const result = yield* next(e)
+    const usage = result.usage
+    if (usage === null) return result
+    const at = await $.clock.now()
+    const model = usage.model || e.model
+    const agentId = e.agentId
+    if (agentId !== undefined) {
+      await update($, agentsState, list => (list.some(a => a.id === agentId) ? stepped(list, agentId, model, usage, at) : list))
+    } else if (isRunOpen(await read($, runState))) {
+      await update($, runState, run => ({ ...run, lead: { ...spent(run.lead, model, usage), lastAt: at } }))
+    }
+    return result
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    const agentId = e.agentId
+    if (agentId !== undefined) {
+      const at = await $.clock.now()
+      const isOk = !e.isAborted && e.reason === 'answer'
+      await update($, agentsState, list =>
+        list.some(a => a.id === agentId) ? finished(list, agentId, { isOk, at, model: e.usage?.model, usage: e.usage, answer: e.answer }) : list,
+      )
+      await update($, nowState, () => at)
+    }
+    return done
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const view = await viewOf($)
+    const elements = $.ui.resolve(e)
+    if (e.surface !== 'terminal' && 'Svg' in elements) {
+      const { Box, Button, Svg } = elements
+      const board = boardDrawing(view)
+      const scale = 1.15 // a little larger than the drawing's own 460 px, for the side panel
+      // Drawn as an image, not an interactive frame: a frame reloads blank on every redraw, an image swaps in about a millisecond.
+      // Its SMIL animations still run; hover titles don't show in an image.
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Svg source={board.svg} alt={boardAlt(view)} width={Math.round(board.width * scale)} height={Math.round(board.height * scale)} />
+          {view.run.dir !== '' && (
+            <Button key="folder" label="Open run folder" onPress={() => void $.process.run(['open', view.run.dir]).catch(() => undefined)} />
+          )}
+        </Box>
+      )
+    }
+    const { Box, Text } = elements
+    return (
+      <Box flexDirection="column">
+        {boardLines(view, e.props.bodyColumns).map((line, index) => (
+          <Text key={`l${index}`} bold={line.tone === 'title'} dimColor={line.tone === 'dim'} color={TONE[line.tone]}>
+            {line.text}
+          </Text>
+        ))}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const below = await next(e)
+    if (e.props.hasSurvey) return below
+    const view = await viewOf($)
+    const line = bandLine(view)
+    const key = isRunOpen(view.run) ? view.run.id : 'agents'
+    if (line === null || (await read($, hiddenState)) === key) return below
+    const { Box, Button, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          <Text color="#A78BFA">◆</Text>
+          <Text>{line}</Text>
+          <Button key="board" label="Board" onPress={() => void openBoard($).catch(() => undefined)} />
+          <Button key="hide" label="Hide" role="dismiss" onPress={() => void update($, hiddenState, () => key)} />
+        </Box>
+        {below}
+      </Box>
+    )
+  })
+}
+
+export type { Run }
