@@ -17,6 +17,7 @@ import {
   elapsedOf,
   estimateOf,
   etaText,
+  evidenceText,
   findingsOf,
   finished,
   fullStamp,
@@ -27,6 +28,7 @@ import {
   phaseSet,
   phaseForRole,
   pickRows,
+  reportDebts,
   reviewText,
   acceptanceText,
   roleSharesText,
@@ -692,6 +694,20 @@ test('streams read back together, the grader never gets the build, and status an
   expect(status).toMatch(/Cost ≈\$0\.12 est\./)
   expect(status).toContain('Build · ios')
 
+  // The report closes the run, so it refuses while a build has no check and no grade, and says the two ways out.
+  const early = await crewTool($, { tool: 'mcp__crew__submit', tool_use_id: 't7a', kind: 'report', summary: 'done', markdown: '# Report' })
+  expect(String(early.result)).toContain('not ready for its report')
+  expect(String(early.result)).toContain('no review and no QA result')
+  expect(String(early.result)).toContain('never graded')
+  expect(files.has(`${dir}/report.md`)).toBe(false)
+  // One way out: the lead says on the board that the check is left out. The other: the missing role runs.
+  await crewTool($, { tool: 'mcp__crew__set_phase', tool_use_id: 't7b', phase: 'check', state: 'skipped', note: 'docs only' })
+  await crewTool($, { tool: 'mcp__crew__submit', tool_use_id: 't7c', kind: 'grade', summary: 'pass', markdown: 'G', grade: { verdict: 'pass', score: 90, criteria: [], fixes: [] } })
+  // The check record for a pull request is the lead's, and says nothing about who checked.
+  const record = String((await crewTool($, { tool: 'mcp__crew__read', tool_use_id: 't7d', kind: 'evidence' })).result)
+  expect(record).not.toMatch(/crew|grader|agent|score/i)
+  expect(String((await crewTool($, { tool: 'mcp__crew__read', tool_use_id: 't7e', kind: 'evidence', agentId: spawn.agentId })).result)).toContain('for the lead')
+
   await crewTool($, { tool: 'mcp__crew__submit', tool_use_id: 't7', kind: 'report', summary: 'done', markdown: '# Report' })
   expect(files.get(`${dir}/status.md`)).toMatch(/Cost ≈\$0\.12 est\./)
   expect(files.get(`${dir}/status.md`)).toContain('took')
@@ -772,4 +788,38 @@ test('an agent woken again by its own background command keeps its row: the time
   expect(Math.abs((done?.costUsd ?? 0) - costSoFar * 2)).toBeLessThan(1e-9)
   expect((done?.endedAt ?? 0) - (done?.startedAt ?? 0)).toBe(9 * MIN)
   expect(done?.outcome).toBe('Fixed: 626 tests pass.')
+})
+
+test('a report waits for the checks a build is owed, and the check record reads as the author\'s own', () => {
+  const at = { path: '/r/x.md', summary: '', round: 0 }
+  const build = sub({ kind: 'build', summary: 's', markdown: 'b' })
+  const review = sub({ kind: 'review', summary: 's', markdown: 'r', findings: [] })
+  const grade = (verdict: 'pass' | 'fail') => sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict, score: verdict === 'pass' ? 92 : 60, criteria: [{ id: 'C1', pass: verdict === 'pass', evidence: 'totals_test passes' }], fixes: [] } })
+
+  // A run that only reviews or tests has no build: it owes nothing.
+  let m = startRun({ title: 'Fix', size: 'M', task: 'x', repo: 'r @ b', phases: [] }, NOW, '/r', 'x')
+  expect(reportDebts(m)).toEqual([])
+  m = submitted(m, sub({ kind: 'brief', summary: 's', markdown: 'b', criteria: [{ id: 'C1', text: 'The total is never negative', verify: 'test' }, { id: 'C2', text: 'The badge shows on the cart screen', verify: 'device' }] }), { ...at, kind: 'brief', at: NOW })
+  m = submitted(m, build, { ...at, kind: 'build', at: NOW + 1000 })
+  expect(reportDebts(m)).toHaveLength(2)
+  m = submitted(m, review, { ...at, kind: 'review', at: NOW + 2000 })
+  expect(reportDebts(m)).toEqual(['The build was never graded.'])
+  m = submitted(m, grade('fail'), { ...at, kind: 'grade', at: NOW + 3000 })
+  expect(reportDebts(m)).toEqual([])
+  // A fix round: the code changed after the grade, so the failed grade no longer covers it.
+  m = submitted(m, build, { ...at, kind: 'build', at: NOW + 4000 })
+  expect(reportDebts(m)[0]).toContain('not graded again')
+  m = submitted(m, grade('pass'), { ...at, kind: 'grade', at: NOW + 5000 })
+  expect(reportDebts(m)).toEqual([])
+  // A phase the lead marked skipped owes nothing.
+  let s = startRun({ title: 'Small', size: 'M', task: 'x', repo: 'r @ b', phases: [] }, NOW, '/r', 'y')
+  s = submitted(s, build, { ...at, kind: 'build', at: NOW })
+  s = { ...s, phases: s.phases.map(p => (p.id === 'check' || p.id === 'grade' ? { ...p, state: 'skipped' as const } : p)) }
+  expect(reportDebts(s)).toEqual([])
+
+  const record = evidenceText(m)
+  expect(record).toContain('## Verification')
+  expect(record).toContain('- [x] The total is never negative (test). totals_test passes')
+  expect(record).toContain('- [ ] The badge shows on the cart screen (on a device). **Not checked.**')
+  expect(record).not.toMatch(/crew|grader|agent|score|\/100/i)
 })
