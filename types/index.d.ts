@@ -61,9 +61,20 @@ export type Spend = {
 /**
  * A deliverable a role submitted, saved in the run folder. `by` is the role that submitted it. `part` names one of
  * several submissions of a kind in the same round (a build stream, a design check), and a review carries its own
- * `findings` so the parts add up. Both are optional: runs saved before they existed still load.
+ * `findings` so the parts add up. `tree` is the git tree id of the checkout when a build or a grade was submitted,
+ * taken by the tool itself. All are optional: runs saved before they existed still load.
  */
-export type Artifact = { kind: string; path: string; summary: string; round: number; at: number; by?: string; part?: string; findings?: Findings }
+export type Artifact = { kind: string; path: string; summary: string; round: number; at: number; by?: string; part?: string; findings?: Findings; tree?: string }
+
+/** A diff the tool wrote into the run folder: its path and the two tree (or commit) ids it runs between. */
+export type DiffFile = { path: string; from: string; to: string }
+
+/**
+ * What the run knows about its checkout, resolved once at start_run. `base` is the commit the whole change is
+ * measured from and `baseFrom` says where it came from ("origin/main", "main" or the ref the lead gave).
+ * `problem` is why git could not be read; the run then goes on without tree ids or change files.
+ */
+export type RunGit = { checkout: string; base: string; baseFrom: string; startTree?: string; change?: DiffFile; fix?: DiffFile; problem?: string }
 
 /** One grading, kept so the board can show the history of a fix loop. */
 export type GradeRecord = { round: number; verdict: 'pass' | 'fail'; score: number; at: number }
@@ -93,6 +104,11 @@ export type Run = {
   artifacts: Artifact[]
   /** The main session's spend while the run is open. */
   lead: Spend
+  /** The checkout, its diff base and the change files; absent on runs saved before 1.0.0. */
+  git?: RunGit
+  /** The brief's goal in a sentence, and its Constraints list word for word, when the brief gave them. */
+  goal?: string
+  constraints?: string[]
 }
 
 export type AgentStatus = 'running' | 'done' | 'failed'

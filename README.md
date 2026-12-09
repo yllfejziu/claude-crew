@@ -58,12 +58,38 @@ Roles save what they learn about a repo (build commands, recurring pitfalls) to 
 - **Done is written down first.** Every run that builds or tests has a brief with acceptance criteria; QA and the grader check against those and add no requirements of their own.
 - **You approve the scope of a feature** before any design or build starts.
 - **The grader is independent.** The developer's own account of the work is withheld from it: the read tool refuses it the build artifact and the run's status.
-- **A run cannot be reported done with a check missing.** The report tool refuses while a build has no review or QA result, was never graded, or changed after its last grade. The lead runs what is missing, or marks the phase skipped with a reason you see on the board.
+- **A run cannot be reported done with a check missing.** The report tool refuses while a build has no review or QA result, was never graded, or is not the code its last grade judged. The lead runs what is missing, or marks the phase skipped with a reason you see on the board.
+- **The tool keeps the code's record, not the roles.** When a build is submitted, the plugin itself takes the tree id of the checkout (the id git gives the code as it is, committed or not) and writes the whole change, new files included, to `change.diff` in the run folder; a fix round's build also writes `fix.diff`, and a grade records the tree it judged. It works on a copy of git's index, so your staged changes and your files are untouched. The report compares those ids, and before shipping the lead is told in one line whether the code is still the code that was graded. Where git cannot be read (no repository, no base to compare with) the run goes on and says what it could not record.
+- **Every role starts with the run's facts.** The plugin adds one block to each role's prompt, at most 4,000 characters: goal, criteria, constraints word for word, checkout, diff base, change file, latest tree, round and the grader's fixes. No role has to read the brief or run git to learn them, and the lead cannot retell them wrongly.
 - **A failed grade starts a narrow fix round**: only the listed fixes go back to the developer, and the grader always grades again. At most two fix rounds, then the lead stops and tells you what still fails.
 - **Only the developer edits files**, plus the lead for few-line fixes and for merging parallel streams. The other roles have no edit tools (they can still run commands, so that they can run tests).
+- **The roles that run most have only the tools of their job** (next section), so they start small and cannot wander.
 - **Nothing leaves your machine during a run**: no push, PR, tracker move or message. After the report the lead offers them. Ask for it up front ("... and ship it") and the lead does it after a pass: the card to in progress at the start, then the commit, the PR, the card's moves and the repo's review loop, your own way (your `pr-workflow` skill or the repo's CLAUDE.md). It never merges. Where your PR format has room, the PR ends with a Verification section: each criterion, how it was checked and what was seen, with no word about the crew.
 - **Your repo stays clean.** Hand-offs go through the crew tools into a run folder outside your repos, `~/.claude/crew/runs/<date>-<time>-<title>/`: task, brief, design, plan, build, review, qa, grade, report, and a status file with the run's times and cost.
 - **Your rules win.** What you say, your own CLAUDE.md and the repo's CLAUDE.md rank above the crew's defaults.
+
+## Tools each role gets
+
+The five roles that work on the code (Architect, Developer, Reviewer, QA, Grader) each have a `tools:` line in their file in `agents/` and can call nothing else. PM and Designer read the outside world (trackers, chat, Figma) and run once per run, so they have no list: every connector you have stays reachable to them under whatever name it has, and their file only denies editing and starting agents (`disallowedTools`).
+
+| Role | File | Tools |
+|---|---|---|
+| Architect, Reviewer, Grader | `agents/architect.md`, `reviewer.md`, `grader.md` | reading, search, shell, the crew tools |
+| Developer | `agents/developer.md` | those, plus editing, skills, web, background commands, and the `context7` docs server |
+| QA | `agents/qa.md` | reading, search, shell, background commands, and the simulator and browser servers of the Claude desktop app and Claude in Chrome |
+| PM, Designer | `agents/pm.md`, `designer.md` | everything the session has, except editing files and starting agents |
+
+A server on a role's line that you don't have is skipped. Developer and QA also have `ToolSearch`, which loads the tools of the servers on their line when they need them. A role's hand-back to the lead is added by Claude Code itself.
+
+**Giving a role more tools.** Add the tool, or `mcp__<server>__*` for every tool of one MCP server or connector, to the `tools:` line (line 6) of that role's file. `/mcp` lists your servers; a tool's full name is `mcp__<server>__<tool>`. A connector added on claude.ai can have an id for its server name, and a server that a plugin ships is named `plugin_<plugin>_<server>`. There is no entry for "every connector": on a `tools:` line Claude Code 2.1.335 takes `mcp__*` for no tool at all. And there is no setting for this, because Claude Code fixes an agent's tools when it loads the agent file and a plugin cannot change them when the agent starts. So the edit lives in your copy of the plugin (a clone you run with `--plugin-dir`, or a fork you install from), and an update of the plugin replaces the file.
+
+After an edit, `node tests/roles.check.mjs` checks every role's file.
+
+## What a run costs
+
+A role pays for every tool it could call, on every step it takes. Measured in a session with many connectors, before roles had tool lists: a reviewer given a prompt that calls no tools started at 86,298 tokens (54 tools defined in full, 670 more listed by name); an agent with three tools started at 13,602. Each tool call reads that start again, mostly from the cache, so a no-finding review of a small diff cost $1.56 and $1.73 on 17 and 13 tool calls. That is why the roles that run in every round have short tool lists, and why the run's facts ride on the prompt instead of being fetched call by call.
+
+To measure a role in your own setup, after the plugin reloads: ask Claude to spawn `crew:reviewer` with the prompt "Reply OK. Call no tools." and read its tokens on its card on the board.
 
 ## The board
 
@@ -92,9 +118,10 @@ Use it when a change is worth a second and third pair of eyes: features, risky f
 ```
 claude plugin validate <this folder>
 claude plugin test <this folder>
+node tests/roles.check.mjs
 ```
 
-The state and the drawing live in `hooks/board.ts` with no I/O, so the tests call them directly; `hooks/register.tsx` wires them to the engine; `agents/` and `skills/run/SKILL.md` are the roles' and the lead's instructions.
+The last one checks the roles' tool lines (the plugin tests cannot read files). The state, the facts block and the drawing live in `hooks/board.ts` with no I/O, so the tests call them directly; `hooks/git.ts` is the git work (the tree id, the change file) and keeps no state; `hooks/register.tsx` wires both to the engine; `agents/` and `skills/run/SKILL.md` are the roles' and the lead's instructions.
 
 ## Licence
 
