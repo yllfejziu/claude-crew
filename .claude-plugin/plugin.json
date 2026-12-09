@@ -1,6 +1,6 @@
 {
   "name": "crew",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A product crew for a coding task: PM, Designer, Architect, Developer, Reviewer, QA and Grader agents that a lead runs with /crew:run, with a grading loop and a live board of every agent's work, tokens and cost.",
   "types": "./types/index.d.ts",
   "userConfig": {

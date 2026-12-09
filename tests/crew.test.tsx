@@ -10,6 +10,7 @@ import {
   artifactName,
   bandLine,
   boardDrawing,
+  castOf,
   boardLines,
   boardSvg,
   costOf,
@@ -257,7 +258,7 @@ test('the board shows the whole title and every criterion, with how it is checke
   expect(text).not.toContain('…')
   expect(text).toContain('reconnect banner') // the title wraps over lines, none of it cut
   for (const c of CRITERIA) expect(text).toContain(c.text.split(' ').slice(0, 4).join(' '))
-  expect(text).toContain('The root cause of each of the 6 observations is written | down with the file and line where it happens, not only the | symptom')
+  expect(text).toContain('The root cause of each of the 6 observations is | written down with the file and line where it | happens, not only the symptom')
   expect(text).not.toContain('more in the brief')
   for (const verify of ['review', 'test', 'build', 'device']) expect(text).toContain(verify)
   // QA's and the grader's words sit under their criterion.
@@ -271,6 +272,45 @@ test('the board shows the whole title and every criterion, with how it is checke
   expect(lines.filter(l => /\[(test|build|device|review)\]/.test(l)).length).toBe(10)
   expect(lines.some(l => l.includes('symptom'))).toBe(true)
   expect(bandLine(view)).toContain('fix round 1 (last grade 64)')
+})
+
+test('the stage shows each agent as its role, the one at work bobbing under a bubble, and the grader holding the score', () => {
+  const run = liveRun()
+  let agents = spawned([], { id: 'r', type: 'crew:reviewer', description: 'Reviewer', model: 'claude-opus-5-5', at: NOW + 60_000 })
+  agents = finished(agents, 'r', { isOk: true, at: NOW + 120_000, answer: 'No findings' })
+  agents = spawned(agents, { id: 'g', type: 'crew:grader', description: 'Grader', model: 'claude-opus-5-5', at: NOW + 20 * 60_000 })
+  agents = finished(agents, 'g', { isOk: true, at: NOW + 25 * 60_000, answer: 'FAIL 64' })
+  agents = spawned(agents, { id: 'f', type: 'crew:developer', description: 'Developer: fix', model: 'claude-opus-5-5', at: NOW + 27 * 60_000, round: 1 })
+  agents = acted(agents, 'f', 'Edit src/ring.kt', NOW + 29 * 60_000)
+  const svg = boardSvg({ run, agents, now: NOW + 30 * 60_000 })
+  // One symbol per figure on the board, each placed with <use>; the developer at work bobs.
+  for (const role of ['lead', 'reviewer', 'grader', 'developer', 'pm', 'qa']) expect(svg).toContain(`<symbol id="crewAv-${role}"`)
+  expect(svg).toContain('href="#crewAv-developer"')
+  expect(svg).toContain('type="translate" values="0 0;0 -4;0 0"')
+  const text = plain(svg)
+  expect(text).toContain('Edit src/ring.kt') // the bubble
+  expect(text).toContain('| 64 |') // the grader's sign
+  expect(text).toContain('Not ready: C2 failed, being fixed')
+  expect(text).toContain('THE STORY SO FAR')
+  // The story runs newest first: the grade before the brief.
+  expect(text.indexOf('Grade · first try')).toBeLessThan(text.indexOf('Brief'))
+  // A role that ran twice stands on the stage once, with the cost of both visits.
+  const cast = castOf([...agents, { ...agents[2]!, id: 'f0', status: 'done', costUsd: 0.5, startedAt: NOW }])
+  expect(cast.map(a => a.role)).toEqual(['reviewer', 'grader', 'developer'])
+  expect(cast[2]?.id).toBe('f')
+  expect(Math.abs((cast[2]?.costUsd ?? 0) - ((agents[2]?.costUsd ?? 0) + 0.5)) < 1e-9).toBe(true)
+  // Every criterion has a QA and a Grade cell: two cells a row.
+  expect(svg.match(/<g><title>C\d+ \[/g)?.length).toBe(10)
+})
+
+test('a grade on code that has changed since says so', () => {
+  const at = { path: '/r/x.md', summary: '', round: 0, at: NOW }
+  let run = submitted(feature(), sub({ kind: 'brief', summary: 's', markdown: 'b', criteria: [{ id: 'C1', text: 'Works', verify: 'test' }] }), { ...at, kind: 'brief' })
+  run = submitted(run, sub({ kind: 'build', summary: 's', markdown: 'b' }), { ...at, kind: 'build', tree: 'a'.repeat(40) })
+  run = submitted(run, sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict: 'fail', score: 60, criteria: [{ id: 'C1', pass: false, evidence: 'no' }], fixes: [] } }), { ...at, kind: 'grade', tree: 'a'.repeat(40) })
+  expect(plain(boardSvg({ run, agents: [], now: NOW }))).not.toContain('Code changed since this grade')
+  run = submitted(run, sub({ kind: 'build', summary: 's', markdown: 'b' }), { ...at, kind: 'build', round: 1, tree: 'b'.repeat(40) })
+  expect(plain(boardSvg({ run, agents: [], now: NOW }))).toContain('Code changed since this grade (aaaaaaa → bbbbbbb)')
 })
 
 test('no text of the drawing runs past the 460 px width', () => {

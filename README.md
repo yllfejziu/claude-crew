@@ -106,11 +106,11 @@ The two developer rows are the lesson: with every connector in reach it carries 
 
 The same small bug fix run twice on a demo repo, before and after (version 0.3.0 against 1.0.0, both a first-try pass): the roles cost $4.31 and then $2.15, the whole run $5.97 and then $3.99. The lead's own cost did not fall.
 
-To measure a role in your own setup, after the plugin reloads: ask Claude to spawn `crew:reviewer` with the prompt "Reply OK. Call no tools." and read its tokens on its card on the board.
+To measure a role in your own setup, after the plugin reloads: ask Claude to spawn `crew:reviewer` with the prompt "Reply OK. Call no tools." and read its tokens on its line in the board's crew list.
 
 ## The board
 
-It opens beside the chat when a run starts; `/crew-board` shows or hides it. It shows the run's title, repo, start time and cost (lead, agents, by role); the phases as a rail with the time each took; an estimate once a phase has really finished; a card per agent (role, model, what it is doing now, tools used, a warning when it goes quiet, tokens as in / out / cache reads, cost share, what it reported); every criterion with how it is checked and what QA and the grader found; the review and grade history; and the artifacts. A one-line band above the prompt shows progress while agents work.
+It opens beside the chat when a run starts; `/crew-board` shows or hides it. At the top: the run's title, repo, start time and cost (lead, agents, by role). Under it the crew stands on a stage, one character per role: the lead in a captain's cap, the PM with a flag, the designer in a beret, the architect in a hard hat, the developer in headphones, the reviewer with a magnifier, QA in safety goggles and the grader in a mortarboard (any other agent gets a plain figure). The one at work bobs under a speech bubble that says what it is doing; a role that is done wears a check, one that stopped a cross, and one that goes quiet turns amber, then red. The grader holds up the latest score. Then the phases as a rail with the time each took, and an estimate once a phase has really finished. The acceptance card says whether the work is ready, lists every criterion with how it is checked and a QA and a Grade column, puts QA's and the grader's words under the criterion they are about, and warns when the code has changed since the grade. "The story so far" lists what each role handed in, newest first. Last, the crew list: one line per agent with its model, round, tools, time, a warning when it goes quiet, tokens as in / out / cache reads, and cost. A one-line band above the prompt shows progress while agents work.
 
 Costs are estimates at API prices (`PRICES` in `hooks/board.ts`).
 
@@ -138,7 +138,7 @@ claude plugin test <this folder>
 node tests/roles.check.mjs
 ```
 
-The last one checks the roles' tool lines (the plugin tests cannot read files). The state, the facts block and the drawing live in `hooks/board.ts` with no I/O, so the tests call them directly; `hooks/git.ts` is the git work (the tree id, the change file) and keeps no state; `hooks/register.tsx` wires both to the engine; `agents/` and `skills/run/SKILL.md` are the roles' and the lead's instructions.
+The last one checks the roles' tool lines (the plugin tests cannot read files). The state, the facts block and the drawing live in `hooks/board.ts` with no I/O, so the tests call them directly; `hooks/avatars.ts` draws the role characters; `hooks/git.ts` is the git work (the tree id, the change file) and keeps no state; `hooks/register.tsx` wires both to the engine; `agents/` and `skills/run/SKILL.md` are the roles' and the lead's instructions.
 
 ## Licence
 
