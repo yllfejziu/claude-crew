@@ -16,6 +16,7 @@ import {
   finished,
   fullStamp,
   isRunOpen,
+  evidenceText,
   latestParts,
   parseSubmission,
   phaseForRole,
@@ -25,6 +26,7 @@ import {
   spawned,
   spent,
   startRun,
+  reportDebts,
   statusText,
   stepped,
   structuredOf,
@@ -131,6 +133,14 @@ async function submitCall($: EngineInterface, input: Record<string, unknown>, ag
   if (typeof parsed === 'string') return { text: parsed, isError: true }
   const run = await read($, runState)
   if (run.id === '') return { text: `No crew run is open: the lead starts one with ${TOOL}start_run.`, isError: true }
+  // The report closes the run, so it is where a left-out check is caught: the tool refuses, the lead decides.
+  const debts = parsed.kind === 'report' ? reportDebts(run) : []
+  if (debts.length > 0) {
+    return {
+      text: `The run is not ready for its report:\n- ${debts.join('\n- ')}\nRun what is missing. When it is left out on purpose (the user called the run off, a role could add nothing), mark that phase skipped with ${TOOL}set_phase and a note that says why, then submit the report again.`,
+      isError: true,
+    }
+  }
   const agents = await read($, agentsState)
   const by = agentId === undefined ? 'lead' : agents.find(a => a.id === agentId)?.role ?? 'agent'
   const at = await $.clock.now()
@@ -156,6 +166,7 @@ async function readCall($: EngineInterface, input: Record<string, unknown>, agen
   // The status is the lead's: it carries every role's summary, the developer's included, so no role reads it.
   if (kind === 'status') return agentId === undefined ? statusText(await viewOf($)) : "The status is the lead's view of the run. Read the artifacts your brief names instead."
   if (kind === 'task') return await $.fs.read(`${run.dir}/task.md`).catch(() => 'The task file is missing.')
+  if (kind === 'evidence') return agentId === undefined ? evidenceText(run) : 'The check record is for the lead, when it ships the change.'
   // The grader judges the code and the evidence; the developer's own account is kept from it.
   if (kind === 'build' && agentId !== undefined && (await read($, agentsState)).find(a => a.id === agentId)?.role === 'grader') {
     return "The grader does not read the developer's account. Grade from the diff, the review and the QA results."
@@ -299,10 +310,11 @@ export const register: Register = (on, options) => {
       name: 'read',
       description:
         "Crew roles: read the run's task or the latest artifact of a kind (brief, design, plan, build, review, qa, grade, report); where a kind has several parts, all of them. " +
-        'The lead reads kind "status" for where the run stands: phases and their times, each agent, tokens and cost, criteria, findings and grades.',
+        'The lead reads kind "status" for where the run stands: phases and their times, each agent, tokens and cost, criteria, findings and grades, ' +
+        'and kind "evidence" for the criteria and what was seen as a Verification section for a pull request, with no word about the crew.',
       inputSchema: {
         type: 'object',
-        properties: { kind: { type: 'string', enum: ['task', 'status', ...KINDS] } },
+        properties: { kind: { type: 'string', enum: ['task', 'status', 'evidence', ...KINDS] } },
         required: ['kind'],
       },
       isDeferred: false,

@@ -675,6 +675,47 @@ export type View = { run: Run; agents: readonly AgentRun[]; now: number }
 
 export const isRunOpen = (run: Run): boolean => run.id !== '' && run.endedAt === null
 
+/**
+ * What a run with a build still owes before its report: a check that was left out without anyone saying so.
+ * Empty when the report may close the run. A phase the lead marked skipped owes nothing: that is a decision the
+ * board shows, with its note. Runs that only review or test have no build and owe nothing.
+ */
+export function reportDebts(run: Run): string[] {
+  const builds = run.artifacts.filter(a => a.kind === 'build')
+  if (builds.length === 0) return []
+  const lastBuild = Math.max(...builds.map(a => a.at))
+  const owes = (id: string): boolean => run.phases.some(p => p.id === id && p.state !== 'skipped')
+  const debts: string[] = []
+  if (owes('check') && !run.artifacts.some(a => a.kind === 'review' || a.kind === 'qa')) {
+    debts.push('The build has no review and no QA result.')
+  }
+  if (owes('grade')) {
+    const lastGrade = (run.grades ?? []).at(-1)
+    if (lastGrade === undefined) debts.push('The build was never graded.')
+    else if (lastGrade.at < lastBuild) debts.push('A build was submitted after the last grade, and that code was not graded again.')
+  }
+  return debts
+}
+
+const HOW_CHECKED: Record<string, string> = { test: 'test', build: 'build', device: 'on a device', review: 'by reading the code' }
+
+/**
+ * The run's checks as a section for a pull request: each criterion, how it was checked and what was seen.
+ * It names no tool, agent, model or score, so it reads as the author's own check list in any repo.
+ */
+export function evidenceText(run: Run): string {
+  if (run.criteria.length === 0) return 'This run has no acceptance criteria, so there is no check record.'
+  const one = (text: string): string => clip(text.replace(/\s+/g, ' ').trim(), 220)
+  const lines = run.criteria.map(c => {
+    const ok = c.pass === true || (c.pass === null && c.qa === 'pass')
+    const failed = c.pass === false || (c.pass === null && c.qa === 'fail')
+    const state = ok ? '' : failed ? ' **Not met.**' : c.qa === 'blocked' ? ' **Could not be checked here.**' : ' **Not checked.**'
+    const seen = c.evidence.trim() === '' ? '' : ` ${one(c.evidence)}`
+    return `- [${ok ? 'x' : ' '}] ${one(c.text)} (${HOW_CHECKED[c.verify] ?? c.verify}).${state}${seen}`
+  })
+  return ['## Verification', '', ...lines].join('\n')
+}
+
 /** The agents to draw: this run's, or the session's latest when no run is open, the lead first. */
 export function rowsOf(view: View): AgentRun[] {
   const { run } = view
