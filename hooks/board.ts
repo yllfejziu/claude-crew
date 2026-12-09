@@ -2,6 +2,7 @@
 // so the tests call every function directly.
 
 import type { AgentRun, Artifact, Criterion, Findings, Phase, PhaseState, Run, Size, Spend } from '../types'
+import { figure, figureSymbols, type Pose } from './avatars'
 
 export const ROLES = ['pm', 'designer', 'architect', 'developer', 'reviewer', 'qa', 'grader'] as const
 export const KINDS = ['brief', 'design', 'plan', 'build', 'review', 'qa', 'grade', 'report'] as const
@@ -1244,19 +1245,6 @@ export const ROLE_COLOR: Record<string, string> = {
   agent: '#60A5FA',
 }
 
-/** Line icons on a 24-unit grid, one per role. */
-const GLYPH: Record<string, string> = {
-  lead: 'M12 9.6a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 1 0 0-4.8ZM5.2 4.8a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6ZM18.8 4.8a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6ZM12 17.8a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 1 0 0-3.6ZM6.8 7.6 10 10.4M17.2 7.6 14 10.4M12 14.4v3.4',
-  pm: 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16ZM12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8ZM12 11.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2Z',
-  designer: 'M5 18C7.5 7 16.5 7 19 18M5 18 9 7.5M19 18 15 7.5M9 7.5h.01M15 7.5h.01M3.6 16.6h2.8v2.8H3.6ZM17.6 16.6h2.8v2.8h-2.8Z',
-  architect: 'M12 4 20 8 12 12 4 8ZM4 12l8 4 8-4M4 16l8 4 8-4',
-  developer: 'M9 7 4 12l5 5M15 7l5 5-5 5M13.5 5l-3 14',
-  reviewer: 'M10.5 5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11ZM14.6 14.6 20 20',
-  qa: 'M12 3.2 19 6v5c0 4.4-3 8-7 9.8C8 19 5 15.4 5 11V6ZM9 12l2.2 2.2 4.3-4.4',
-  grader: 'M4.5 16.5a7.5 7.5 0 0 1 15 0M12 16.5l3.6-5M7.2 16.5h1.2M15.6 16.5h1.2M12 16.5h.01',
-  agent: 'M12 4l1.7 6.3L20 12l-6.3 1.7L12 20l-1.7-6.3L4 12l6.3-1.7Z',
-}
-
 const W = 460
 const PAD = 22
 
@@ -1272,9 +1260,11 @@ const STYLE = [
   '.bg{fill:#ffffff}.card{fill:#f5f7fb;stroke:#e3e8f0}.fg{fill:#0f172a}.dim{fill:#64748b}.faint{fill:#94a3b8}',
   '.track{stroke:#e3e8f0}.pend{fill:#ffffff;stroke:#cbd5e1}.chip{fill:#e9eef7}.ok{fill:#16a34a}.bad{fill:#dc2626}',
   '.okS{stroke:#16a34a}.badS{stroke:#dc2626}.wait{fill:#b45309}.waitS{stroke:#b45309}',
+  '.stage{fill:#f5f3ff}.floor{fill:#ede9fe}.bubble{fill:#ffffff;stroke:#ddd6fe}.bubbleF{fill:#ffffff}',
   '@media (prefers-color-scheme:dark){.bg{fill:#0b1020}.card{fill:#121a2b;stroke:#1f2a3f}.fg{fill:#e7ecf5}.dim{fill:#8b97ad}',
   '.faint{fill:#6b7a94}.track{stroke:#1f2a3f}.pend{fill:#0b1020;stroke:#33415c}.chip{fill:#1a2440}.ok{fill:#4ade80}',
-  '.bad{fill:#f87171}.okS{stroke:#4ade80}.badS{stroke:#f87171}.wait{fill:#fbbf24}.waitS{stroke:#fbbf24}}',
+  '.bad{fill:#f87171}.okS{stroke:#4ade80}.badS{stroke:#f87171}.wait{fill:#fbbf24}.waitS{stroke:#fbbf24}',
+  '.stage{fill:#141a30}.floor{fill:#1c2343}.bubble{fill:#1a2440;stroke:#33415c}.bubbleF{fill:#1a2440}}',
 ].join('')
 
 type TextOptions = { anchor?: 'end' | 'middle'; weight?: number; spacing?: number; mono?: boolean; opacity?: number }
@@ -1457,103 +1447,154 @@ function progressLine(run: Run, now: number, y: number): { svg: string; height: 
 
 const pctText = (share: number): string => (share > 0 && share < 0.01 ? '<1%' : `${Math.round(share * 100)}%`)
 
-function agentRow(a: AgentRun, y: number, now: number, totalCost: number): { svg: string; height: number } {
-  const color = ROLE_COLOR[a.role] ?? ROLE_COLOR.agent ?? '#60A5FA'
-  const glyph = GLYPH[a.role] ?? GLYPH.agent ?? ''
-  const cx = 46
-  const cy = y + 30
-  const r = 17
-  const c = 2 * Math.PI * r
-  const left = 80
-  const right = W - 30
+/** How an agent stands on the stage. The lead coordinates: it is only drawn at work when no one else is. */
+const poseOf = (a: AgentRun, othersWorking: boolean): Pose =>
+  a.status === 'done' ? 'done' : a.status === 'failed' ? 'failed' : a.id === 'lead' && othersWorking ? 'waiting' : 'working'
+
+/** Name, then what is known of it now, for a figure's hover text. */
+const figureTitle = (a: AgentRun, name: string, now: number): string => {
+  const said = a.status === 'running' ? a.activity : (a.outcome ?? a.activity)
+  return `${name}${a.description ? ` · ${a.description}` : ''} · ${modelName(a.model) || a.type} · ${a.status} · ${durationText((a.endedAt ?? now) - a.startedAt)} · ≈${costText(a.costUsd)}${said ? `\n${said}` : ''}`
+}
+
+/**
+ * The crew on a stage: one figure per agent shown, the newest one at work bigger and bobbing, with what it is doing
+ * in a bubble, and the grade held up by the grader. Under each figure, its name and one fact: how long it has been
+ * at work (or that it went quiet), what it cost, or that it stopped.
+ */
+function stage(view: View, shown: readonly AgentRun[], y: number): { svg: string; height: number } {
+  const { run, now } = view
+  const x0 = 16
+  const width = W - 32
+  const slot = width / Math.max(1, shown.length)
+  const working = shown.filter(a => a.status === 'running' && a.id !== 'lead')
+  const star = working.at(-1) ?? shown.find(a => a.id === 'lead' && a.status === 'running')
+  const isCmd = star !== undefined && star.activity.startsWith('$')
+  const said = star === undefined ? [] : wrapPx(star.activity === '' ? 'Thinking' : star.activity, 10.5, 196, 2, { mono: isCmd })
+  const big = Math.min(58, slot - 14)
+  const small = Math.min(44, slot - 18)
+  const bubbleH = said.length === 0 ? 0 : 12 + said.length * 13
+  const floor = y + 10 + (bubbleH > 0 ? bubbleH + 12 : 8) + big
+  const height = floor - y + 40
+  const parts: string[] = [
+    `<clipPath id="crewStage"><rect x="${x0}" y="${y}" width="${width}" height="${height}" rx="14"/></clipPath>`,
+    `<g clip-path="url(#crewStage)"><rect x="${x0}" y="${y}" width="${width}" height="${height}" class="stage"/><rect x="${x0}" y="${floor}" width="${width}" height="40" class="floor"/></g>`,
+  ]
+  const centre = (i: number): number => x0 + slot * (i + 0.5)
+  shown.forEach((a, i) => {
+    const cx = centre(i)
+    const pose = poseOf(a, working.length > 0)
+    const isUp = a === star && a.id !== 'lead'
+    const size = isUp ? big : small
+    const quiet = a.id === 'lead' || a.status !== 'running' ? 0 : quietMs(a, now)
+    const isStuck = quiet >= STUCK_MS
+    const isQuiet = quiet >= QUIET_MS
+    const halo = a.status !== 'running' || pose === 'waiting' ? undefined : isStuck ? '#dc2626' : isQuiet ? '#d97706' : (ROLE_COLOR[a.role] ?? ROLE_COLOR.agent)
+    const name = ROLE_LABEL[a.role] ?? clip(a.role, 16)
+    const fact =
+      a.status === 'failed' ? ['stopped', 'bad']
+      : a.status === 'done' ? [`≈${costText(a.costUsd)}`, 'dim']
+      : isStuck ? ['may be stuck', 'bad']
+      : isQuiet ? [`quiet ${ageText(quiet)}`, 'wait']
+      : pose === 'waiting' ? ['waiting', 'dim']
+      : [durationText(now - a.startedAt), 'dim']
+    parts.push(
+      `<g><title>${esc(figureTitle(a, name, now))}</title>`,
+      figure(a.role, cx - size / 2, floor - size + 3, size, pose, { bob: isUp && !isStuck, ...(halo === undefined ? {} : { halo }), since: since(now, 1200) }),
+      txt(cx, floor + 16, fitPx(name, 10.5, slot - 6, { bold: true }), 10.5, 'fg', { anchor: 'middle', weight: 650 }),
+      txt(cx, floor + 29, fitPx(fact[0] ?? '', 9.5, slot - 6), 9.5, fact[1] ?? 'dim', { anchor: 'middle' }),
+      '</g>',
+    )
+  })
+  // The grader holds up its latest score.
+  const graderAt = shown.map(a => a.role).lastIndexOf('grader')
+  if (run.score !== null && run.verdict !== null && graderAt >= 0) {
+    const cx = Math.min(centre(graderAt) + small / 2 - 4, W - 46)
+    const sy = floor - small - 18
+    const isPass = run.verdict === 'pass'
+    parts.push(
+      `<g transform="rotate(6 ${cx + 15} ${sy + 10})"><title>${esc(`Latest grade ${run.score}/100 ${run.verdict.toUpperCase()}`)}</title><rect x="${cx}" y="${sy}" width="30" height="20" rx="5" class="bg ${isPass ? 'okS' : 'badS'}" stroke-width="2"/>`,
+      txt(cx + 15, sy + 14.5, String(run.score), 12, isPass ? 'ok' : 'bad', { anchor: 'middle', weight: 750 }),
+      '</g>',
+    )
+  }
+  if (star !== undefined && said.length > 0) {
+    const i = shown.indexOf(star)
+    const cx = centre(i)
+    const bw = Math.min(220, Math.max(...said.map(l => widthOf(l, 10.5, { mono: isCmd }))) + 20)
+    const bx = Math.max(24, Math.min(cx - bw / 2, W - 24 - bw))
+    const by = y + 10
+    const tx = Math.max(bx + 14, Math.min(cx, bx + bw - 14))
+    parts.push(
+      `<g><title>${esc(star.activity)}</title><rect x="${bx.toFixed(1)}" y="${by}" width="${bw.toFixed(1)}" height="${bubbleH}" rx="10" class="bubble" stroke-width="1"/>`,
+      `<path d="M${(tx - 6).toFixed(1)} ${by + bubbleH - 1}L${tx.toFixed(1)} ${by + bubbleH + 7}L${(tx + 6).toFixed(1)} ${by + bubbleH - 1}Z" class="bubbleF"/>`,
+      para(bx + 10, by + 16, said, 10.5, 'fg', 13, { mono: isCmd }).svg,
+      '</g>',
+    )
+  }
+  return { svg: parts.join(''), height }
+}
+
+/**
+ * The cast: one figure per role, in the order the roles first came on. A role that ran more than once (a fix round,
+ * parallel streams) is drawn as its latest visit, or its running one, with the cost of all its visits.
+ */
+export function castOf(rows: readonly AgentRun[]): AgentRun[] {
+  const order: string[] = []
+  const byRole = new Map<string, AgentRun[]>()
+  for (const a of rows) {
+    const list = byRole.get(a.role)
+    if (list === undefined) {
+      order.push(a.role)
+      byRole.set(a.role, [a])
+    } else list.push(a)
+  }
+  return order.map(role => {
+    const visits = byRole.get(role) ?? []
+    const face = visits.filter(a => a.status === 'running').at(-1) ?? visits.at(-1)
+    return { ...(face as AgentRun), costUsd: visits.reduce((sum, a) => sum + a.costUsd, 0) }
+  })
+}
+
+/** One agent in the crew list: its figure, name, model and round, cost; then tools, time, silence and tokens. */
+function agentRow(a: AgentRun, y: number, now: number): { svg: string; height: number } {
+  const left = 52
+  const right = W - 24
   const room = right - left
   const quiet = a.id === 'lead' ? 0 : quietMs(a, now)
   const isStuck = quiet >= STUCK_MS
   const isQuiet = quiet >= QUIET_MS
-  let ring: string
-  if (a.status === 'running') {
-    ring =
-      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${isStuck ? '#dc2626' : isQuiet ? '#d97706' : color}" stroke-opacity=".18" stroke-width="3"/>` +
-      (isQuiet
-        ? `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${isStuck ? '#dc2626' : '#d97706'}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(c * 0.28).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${cx} ${cy})"/>`
-        : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(c * 0.28).toFixed(1)} ${c.toFixed(1)}" filter="url(#crewGlow)">` +
-          `<animateTransform attributeName="transform" type="rotate" from="0 ${cx} ${cy}" to="360 ${cx} ${cy}" dur="1.3s" begin="${since(now, 1300)}" repeatCount="indefinite"/></circle>`)
-  } else if (a.status === 'done') {
-    ring =
-      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="3"/>` +
-      `<circle cx="${cx + 13}" cy="${cy + 13}" r="6.5" class="ok"/><path d="M${cx + 10.2} ${cy + 13}l1.9 1.9 3.6-3.7" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`
-  } else {
-    ring =
-      `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" class="badS" stroke-width="3"/>` +
-      `<circle cx="${cx + 13}" cy="${cy + 13}" r="6.5" class="bad"/><path d="M${cx + 10.7} ${cy + 10.7}l4.6 4.6M${cx + 15.3} ${cy + 10.7}l-4.6 4.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>`
-  }
-
-  // Line 1: name, model, fix-round mark; cost on the right.
   const name = ROLE_LABEL[a.role] ?? clip(a.role, 16)
   const model = modelName(a.model)
-  const nameWidth = widthOf(name, 13, { bold: true })
-  let px = left + nameWidth + 8
+  let px = left + widthOf(name, 12, { bold: true }) + 7
   let chips = ''
   const chip = (text: string, cls: string): void => {
     const w = widthOf(text, 9.5, { bold: true }) + 14
-    chips += `<g transform="translate(${px.toFixed(1)} ${y + 9})"><rect class="chip" width="${w.toFixed(1)}" height="16" rx="8"/>${txt(w / 2, 11.4, text, 9.5, cls, { anchor: 'middle', weight: 600 })}</g>`
+    chips += `<g transform="translate(${px.toFixed(1)} ${y + 3})"><rect class="chip" width="${w.toFixed(1)}" height="16" rx="8"/>${txt(w / 2, 11.4, text, 9.5, cls, { anchor: 'middle', weight: 600 })}</g>`
     px += w + 5
   }
   if (model !== '') chip(model, 'dim')
   if ((a.round ?? 0) > 0 && a.isCrew) chip(`fix ${a.round}`, 'wait')
-  const costRight = `≈${costText(a.costUsd)}`
-  const share = totalCost > 0 ? a.costUsd / totalCost : 0
-
-  // Line 2: what it was asked to do; its share of the cost on the right.
-  const shareText = share > 0 ? `${pctText(share)} of cost` : ''
-  const descRoom = room - (shareText === '' ? 0 : widthOf(shareText, 10) + 10)
-  const desc = a.description === '' ? (a.isCrew ? '' : a.type) : a.description
-
-  // Line 3: what it is doing, or what it reported (two lines at most).
-  let l3: string
-  let l3Lines = 1
-  let l3Title: string
-  if (a.status === 'running') {
-    const isCmd = a.activity.startsWith('$')
-    l3 = txt(left, y + 54, fitPx(a.activity, 10.5, room, { mono: isCmd }), 10.5, 'fg', { mono: isCmd, opacity: 0.88 })
-    l3Title = a.activity
-  } else {
-    const said = a.outcome ?? (a.status === 'done' ? (a.id === 'lead' ? a.activity : 'Done') : 'Stopped before it finished')
-    const wrapped = wrapPx(a.status === 'failed' && a.outcome !== undefined ? `Stopped · ${said}` : said, 10.5, room, 2)
-    l3 = para(left, y + 54, wrapped, 10.5, a.status === 'failed' ? 'bad' : 'dim', 13).svg
-    l3Lines = wrapped.length
-    l3Title = said
-  }
-  const extra = (l3Lines - 1) * 13
-
-  // Line 4: tool count, time, and how long it has been silent; its tokens on the right.
   const sp = splitText(splitOf(a))
   const took = durationText((a.endedAt ?? now) - a.startedAt)
   const toolText = a.tools === undefined ? '' : `${a.tools} tool${a.tools === 1 ? '' : 's'} · `
-  const age = a.status === 'running' && a.id !== 'lead' ? quiet : 0
-  const ageNote = a.status !== 'running' || a.id === 'lead' ? '' : isStuck ? ` · no activity for ${ageText(age)}: may be stuck` : isQuiet ? ` · quiet for ${ageText(age)}` : ` · active ${ageText((now - (a.lastAt ?? a.startedAt)))}`
+  const ageNote = a.status !== 'running' || a.id === 'lead' ? (a.status === 'failed' ? ' · stopped' : '') : isStuck ? ` · no activity for ${ageText(quiet)}: may be stuck` : isQuiet ? ` · quiet for ${ageText(quiet)}` : ''
   const rightW = widthOf(sp, 10)
   let leftText = `${toolText}${took}${ageNote}`
-  if (widthOf(leftText, 10) + rightW + 12 > room) leftText = `${toolText}${took}${isStuck ? ' · may be stuck' : isQuiet ? ` · quiet ${ageText(age)}` : ''}`
-  const metaY = y + 70 + extra
-  const metaClass = isStuck ? 'bad' : isQuiet ? 'wait' : 'dim'
-  const height = 80 + extra
+  if (widthOf(leftText, 10) + rightW + 12 > room) leftText = `${toolText}${took}${isStuck ? ' · may be stuck' : isQuiet ? ` · quiet ${ageText(quiet)}` : ''}`
+  const metaClass = isStuck || a.status === 'failed' ? 'bad' : isQuiet ? 'wait' : 'dim'
+  const pose = a.status === 'done' ? 'done' : a.status === 'failed' ? 'failed' : 'working'
   const svg = [
-    `<g><title>${esc(`${name}${a.description ? ` · ${a.description}` : ''} · ${model || a.type} · ${a.status}${l3Title ? `\n${l3Title}` : ''}`)}</title>`,
-    `<rect x="16" y="${y}" width="${W - 32}" height="${height}" rx="14" class="card" stroke-width="1"${a.status === 'running' ? ` style="stroke:${isStuck ? '#dc2626' : isQuiet ? '#d97706' : color};stroke-opacity:.45"` : ''}/>`,
-    ring,
-    `<path d="${glyph}" transform="translate(${cx - 10} ${cy - 10}) scale(.8333)" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
-    txt(left, y + 22, name, 13, 'fg', { weight: 650 }),
+    `<g><title>${esc(figureTitle(a, name, now))}</title>`,
+    figure(a.role, 22, y, 24, pose),
+    txt(left, y + 15, name, 12, 'fg', { weight: 650 }),
     chips,
-    txt(right, y + 22, costRight, 12, 'fg', { anchor: 'end', weight: 650 }),
-    desc === '' ? '' : txt(left, y + 38, fitPx(desc, 10.5, descRoom), 10.5, 'dim'),
-    shareText === '' ? '' : txt(right, y + 38, shareText, 10, 'faint', { anchor: 'end' }),
-    l3,
-    txt(left, metaY, fitPx(leftText, 10, room - rightW - 12), 10, metaClass),
-    txt(right, metaY, sp, 10, 'dim', { anchor: 'end' }),
+    txt(right, y + 15, `≈${costText(a.costUsd)}`, 11.5, 'fg', { anchor: 'end', weight: 650 }),
+    txt(left, y + 30, fitPx(leftText, 10, room - rightW - 12), 10, metaClass),
+    txt(right, y + 30, sp, 10, 'dim', { anchor: 'end' }),
     '</g>',
   ].join('')
-  return { svg, height }
+  return { svg, height: 38 }
 }
 
 type CriterionState = 'pass' | 'fail' | 'qa-pass' | 'qa-fail' | 'blocked' | 'open'
@@ -1561,21 +1602,22 @@ type CriterionState = 'pass' | 'fail' | 'qa-pass' | 'qa-fail' | 'blocked' | 'ope
 const stateOfCriterion = (c: Criterion): CriterionState =>
   c.pass === true ? 'pass' : c.pass === false ? 'fail' : c.qa === 'pass' ? 'qa-pass' : c.qa === 'fail' ? 'qa-fail' : c.qa === 'blocked' ? 'blocked' : 'open'
 
-function criterionIcon(state: CriterionState, cx: number, cy: number): string {
-  switch (state) {
-    case 'pass':
-      return `<circle cx="${cx}" cy="${cy}" r="6.5" class="ok"/><path d="M${cx - 2.8} ${cy}l1.9 1.9 3.6-3.7" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`
-    case 'fail':
-      return `<circle cx="${cx}" cy="${cy}" r="6.5" class="bad"/><path d="M${cx - 2.3} ${cy - 2.3}l4.6 4.6M${cx + 2.3} ${cy - 2.3}l-4.6 4.6" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>`
-    case 'qa-pass':
-      return `<circle cx="${cx}" cy="${cy}" r="6" fill="none" class="okS" stroke-width="1.5"/><path d="M${cx - 2.8} ${cy}l1.9 1.9 3.6-3.7" fill="none" class="okS" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`
-    case 'qa-fail':
-      return `<circle cx="${cx}" cy="${cy}" r="6" fill="none" class="badS" stroke-width="1.5"/><path d="M${cx - 2.3} ${cy - 2.3}l4.6 4.6M${cx + 2.3} ${cy - 2.3}l-4.6 4.6" fill="none" class="badS" stroke-width="1.5" stroke-linecap="round"/>`
-    case 'blocked':
-      return `<circle cx="${cx}" cy="${cy}" r="6.5" class="wait" opacity=".9"/><path d="M${cx} ${cy - 3}v3.4l2 1.2" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>`
-    default:
-      return `<circle cx="${cx}" cy="${cy}" r="6" fill="none" class="pend" stroke-width="1.5"/>`
-  }
+/** One cell of the criteria table: what QA, or the grader, found for a criterion. Empty until it is checked. */
+function cell(found: 'pass' | 'fail' | 'blocked' | null, cx: number, cy: number): string {
+  if (found === 'pass') return `<circle cx="${cx}" cy="${cy}" r="7.5" class="ok" opacity=".16"/><path d="M${cx - 3.2} ${cy}l2.2 2.2 4.2-4.3" fill="none" class="okS" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`
+  if (found === 'fail') return `<circle cx="${cx}" cy="${cy}" r="7.5" class="bad" opacity=".16"/><path d="M${cx - 2.6} ${cy - 2.6}l5.2 5.2M${cx + 2.6} ${cy - 2.6}l-5.2 5.2" class="badS" stroke-width="1.8" stroke-linecap="round"/>`
+  if (found === 'blocked') return `<circle cx="${cx}" cy="${cy}" r="7.5" class="wait" opacity=".18"/><path d="M${cx} ${cy - 3.4}v3.6M${cx} ${cy + 3}v.1" class="waitS" stroke-width="1.8" stroke-linecap="round"/>`
+  return `<circle cx="${cx}" cy="${cy}" r="6.5" fill="none" class="pend" stroke-width="1.2"/>`
+}
+
+/** The verdict in a few words: what is proven, or which criteria fail and whether they are being fixed. */
+export function verdictText(run: Run): string {
+  if (run.verdict === null) return ''
+  const c = criteriaCounts(run)
+  if (run.verdict === 'pass') return c.total === 0 ? 'Passed' : `Ready: ${c.passed} of ${c.total} criteria proven`
+  const failed = run.criteria.filter(x => x.pass === false).map(x => x.id)
+  const what = failed.length === 0 ? 'the grade failed' : `${idRanges(failed)} failed`
+  return `Not ready: ${what}${run.endedAt === null && fixRoundOf(run) > 0 ? ', being fixed' : ''}`
 }
 
 const STATE_FILL: Record<CriterionState, string> = {
@@ -1677,6 +1719,12 @@ function gradeCard(run: Run, y: number, fullCount = run.criteria.length): { svg:
   cy += 20
   const graded = `${counts.passed} of ${counts.total} passed${counts.failed > 0 ? ` · ${counts.failed} failed` : ''} · ${counts.qaChecked} QA-checked`
   const summary = `${hasGrader(run) ? graded : `${counts.qaChecked} of ${counts.total} QA-checked`}${counts.blocked > 0 ? ` · ${counts.blocked} blocked` : ''}`
+  const headline = verdictText(run)
+  if (headline !== '') {
+    cy += 2
+    body.push(txt(x0, cy, fitPx(headline, 13.5, inner - 90, { bold: true }), 13.5, 'fg', { weight: 650 }))
+    cy += 18
+  }
   body.push(txt(x0, cy, fitPx(summary, 11, inner - 90), 11, 'dim'))
   // One cell per criterion, colored by what is known about it.
   if (counts.total > 0) {
@@ -1695,10 +1743,21 @@ function gradeCard(run: Run, y: number, fullCount = run.criteria.length): { svg:
     cy += 16
     body.push(txt(x0, cy, fitPx(`Grades: ${history}`, 11, inner - 16), 11, 'dim'))
   }
+  // A grade belongs to the code it judged: say so when the code has moved on since.
+  const judged = gradedTree(run)
+  const current = latestTree(run)
+  if (judged !== undefined && current !== null && current.tree !== judged) {
+    cy += 16
+    body.push(txt(x0, cy, fitPx(`Code changed since this grade (${judged.slice(0, 7)} → ${current.tree.slice(0, 7)})`, 11, inner - 16), 11, 'wait', { weight: 600 }))
+  }
   cy += 12
+  if (run.criteria.length > 0) {
+    body.push(txt(xr - 40, cy + 6, 'QA', 8.5, 'faint', { anchor: 'middle', weight: 700, spacing: 0.8 }), txt(xr - 12, cy + 6, 'GRADE', 8.5, 'faint', { anchor: 'middle', weight: 700, spacing: 0.8 }))
+    cy += 14
+  }
 
   // Every criterion, in full, with how it is checked and what QA and the grader found.
-  const textX = 82
+  const textX = 58
   const anyChecked = run.criteria.some(c => c.qa !== null || c.pass !== null)
   // When there are too many to draw, what matters stays in full (failed, blocked, open), what passed collapses first.
   const rank = (c: Criterion) => ({ fail: 0, 'qa-fail': 0, blocked: 0, open: 1, 'qa-pass': 2, pass: 3 })[stateOfCriterion(c)]
@@ -1714,9 +1773,10 @@ function gradeCard(run: Run, y: number, fullCount = run.criteria.length): { svg:
     const state = stateOfCriterion(c)
     const verify = fitPx(c.verify, 9, 80, { bold: true })
     const verifyW = widthOf(verify, 9, { bold: true }) + 12
-    const textW = Math.max(80, xr - verifyW - 8 - textX)
+    const chipRight = xr - 56
+    const textW = Math.max(80, chipRight - verifyW - 8 - textX)
     const text = para(textX, cy + 12, wrapPx(c.text, 11.5, textW, 8), 11.5, 'fg', 14.5)
-    const verifyChip = `<rect x="${(xr - verifyW).toFixed(1)}" y="${cy + 1}" width="${verifyW.toFixed(1)}" height="14" rx="7" class="chip"/>${txt(xr - verifyW / 2, cy + 11, verify, 9, 'dim', { anchor: 'middle', weight: 600 })}`
+    const verifyChip = `<rect x="${(chipRight - verifyW).toFixed(1)}" y="${cy + 1}" width="${verifyW.toFixed(1)}" height="14" rx="7" class="chip"/>${txt(chipRight - verifyW / 2, cy + 11, verify, 9, 'dim', { anchor: 'middle', weight: 600 })}`
     let rowEnd = text.y
     const said = c.pass !== null ? `Grader: ${c.evidence}` : c.qa !== null ? `QA ${c.qa}: ${c.evidence}` : ''
     const isBad = state === 'fail' || state === 'qa-fail' || state === 'blocked'
@@ -1733,8 +1793,8 @@ function gradeCard(run: Run, y: number, fullCount = run.criteria.length): { svg:
       rowEnd += 12.5
     }
     body.push(
-      `<g><title>${esc(`${c.id} [${c.verify}] ${c.text}${c.evidence ? ` — ${c.evidence}` : ''}`)}</title>${criterionIcon(state, 38, cy + 8)}`,
-      txt(52, cy + 12, c.id, 10, 'faint', { mono: true }),
+      `<g><title>${esc(`${c.id} [${c.verify}] ${c.text}${c.evidence ? ` — ${c.evidence}` : ''}`)}</title>${cell(c.qa, xr - 40, cy + 8)}${cell(c.pass === null ? null : c.pass ? 'pass' : 'fail', xr - 12, cy + 8)}`,
+      txt(x0, cy + 12, c.id, 10, 'faint', { mono: true }),
       text.svg,
       verifyChip,
       evidence,
@@ -1774,29 +1834,29 @@ function gradeCard(run: Run, y: number, fullCount = run.criteria.length): { svg:
 
 const MAX_ARTIFACTS = 10
 
-function artifactsCard(run: Run, y: number): { svg: string; height: number } {
-  const x0 = 32
+/** What the roles handed in, newest first: who, what, when, and its summary; the oldest beyond the limit are counted. */
+function storyCard(run: Run, y: number): { svg: string; height: number } {
+  const x0 = 58
   const xr = W - 32
-  const shown = run.artifacts.slice(-MAX_ARTIFACTS)
+  const shown = run.artifacts.slice(-MAX_ARTIFACTS).reverse()
   const body: string[] = []
-  let cy = y + 20
-  if (run.artifacts.length > shown.length) {
-    body.push(txt(x0, cy, `+${run.artifacts.length - shown.length} earlier`, 10.5, 'faint'))
-    cy += 17
-  }
+  let cy = y + 22
   shown.forEach(a => {
     const by = a.by === undefined ? '' : ` · by ${ROLE_LABEL[a.by] ?? a.by}`
-    const color = ROLE_COLOR[a.by ?? ''] ?? ROLE_COLOR.agent ?? '#60A5FA'
-    body.push(`<circle cx="${x0 + 3}" cy="${cy - 4}" r="3" fill="${color}"/>`, txt(x0 + 14, cy, artifactLabel(a), 11, 'fg', { weight: 650 }), txt(xr, cy, `${clockText(a.at)}${by}`, 10, 'faint', { anchor: 'end' }))
+    body.push(figure(a.by ?? 'agent', 28, cy - 15, 22, 'working'), txt(x0, cy, artifactLabel(a), 11, 'fg', { weight: 650 }), txt(xr, cy, `${clockText(a.at)}${by}`, 10, 'faint', { anchor: 'end' }))
     cy += 14
     if (a.summary !== '') {
-      const s = para(x0 + 14, cy, wrapPx(a.summary, 10.5, xr - x0 - 14, 2), 10.5, 'dim', 13)
+      const s = para(x0, cy, wrapPx(a.summary, 10.5, xr - x0, 2), 10.5, 'dim', 13)
       body.push(s.svg)
       cy = s.y
     }
-    cy += 8
+    cy += 10
   })
-  const height = Math.ceil(cy - y + 2)
+  if (run.artifacts.length > shown.length) {
+    body.push(txt(x0, cy + 2, `+${run.artifacts.length - shown.length} earlier`, 10.5, 'faint'))
+    cy += 16
+  }
+  const height = Math.ceil(cy - y)
   return { svg: `<rect x="16" y="${y}" width="${W - 32}" height="${height}" rx="14" class="card" stroke-width="1"/>${body.join('')}`, height }
 }
 
@@ -1841,6 +1901,12 @@ function drawBoard(view: View, criteriaShown: number): { svg: string; width: num
   const head = header(view, y)
   body.push(head.svg)
   y += head.height
+  if (shown.length > 0) {
+    const onStage = pickRows(castOf(rows), 6).shown
+    const st = stage(view, onStage, y + 8)
+    body.push(st.svg)
+    y += st.height + 8
+  }
   if (run.id !== '' && run.phases.length > 0) {
     const r = rail(run, now, y)
     body.push(r.svg)
@@ -1852,6 +1918,18 @@ function drawBoard(view: View, criteriaShown: number): { svg: string; width: num
     }
   }
   y += 8
+  if (run.id !== '' && (run.criteria.length > 0 || run.verdict !== null)) {
+    const card = gradeCard(run, y, criteriaShown)
+    body.push(card.svg)
+    y += card.height + 12
+  }
+  if (run.id !== '' && run.artifacts.length > 0) {
+    body.push(sectionLabel(y, 'THE STORY SO FAR', `${run.artifacts.length} saved`))
+    y += 22
+    const card = storyCard(run, y)
+    body.push(card.svg)
+    y += card.height + 12
+  }
   const crewRight = t.running > 0 ? `${t.running} working` : t.done + t.failed > 0 ? `${t.done} done${t.failed > 0 ? ` · ${t.failed} stopped` : ''}` : ''
   body.push(sectionLabel(y, run.id === '' ? 'THIS SESSION' : 'CREW', crewRight))
   y += 24
@@ -1865,23 +1943,11 @@ function drawBoard(view: View, criteriaShown: number): { svg: string; width: num
     y += 18
   }
   for (const a of shown) {
-    const card = agentRow(a, y, now, t.costUsd)
-    body.push(card.svg)
-    y += card.height + 8
+    const row = agentRow(a, y, now)
+    body.push(row.svg)
+    y += row.height
   }
-  if (run.id !== '' && (run.criteria.length > 0 || run.verdict !== null)) {
-    y += 4
-    const card = gradeCard(run, y, criteriaShown)
-    body.push(card.svg)
-    y += card.height + 12
-  }
-  if (run.id !== '' && run.artifacts.length > 0) {
-    body.push(sectionLabel(y, 'ARTIFACTS', `${run.artifacts.length} saved`))
-    y += 22
-    const card = artifactsCard(run, y)
-    body.push(card.svg)
-    y += card.height + 12
-  }
+  y += 8
   if (run.dir !== '') {
     const dir = run.dir.replace(/^\/Users\/[^/]+/, '~')
     const room = W - 2 * PAD
@@ -1895,6 +1961,7 @@ function drawBoard(view: View, criteriaShown: number): { svg: string; width: num
     `<style>${STYLE}</style>`,
     '<defs>',
     GRADIENTS(44, W - 44),
+    figureSymbols([...shown.map(a => a.role), ...run.artifacts.slice(-MAX_ARTIFACTS).map(a => a.by ?? 'agent')]),
     '<filter id="crewGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>',
     '</defs>',
     `<rect width="${W}" height="${height}" rx="18" class="bg"/>`,
