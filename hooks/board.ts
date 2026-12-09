@@ -487,6 +487,9 @@ export type Submission = {
   summary: string
   markdown: string
   criteria: { id: string; text: string; verify: string }[]
+  /** brief: the goal in a sentence ('' when not given) and the Constraints list, one string each, word for word. */
+  goal: string
+  constraints: string[]
   findings: { severity: 'blocker' | 'major' | 'minor' | 'nit'; title: string; file: string; line: number | null; scenario: string; fix: string; verified: boolean }[]
   results: { id: string; status: 'pass' | 'fail' | 'blocked'; evidence: string }[]
   grade: { verdict: 'pass' | 'fail'; score: number; criteria: { id: string; pass: boolean; evidence: string }[]; fixes: { title: string; detail: string; file: string }[] } | null
@@ -517,6 +520,15 @@ export function parseSubmission(input: Record<string, unknown>): Submission | st
     summary: clip(str(input.summary), 400),
     markdown,
     criteria: records(input.criteria).map(c => ({ id: str(c.id).trim(), text: str(c.text).trim(), verify: str(c.verify).trim() || 'test' })),
+    goal: kind === 'brief' ? clip(str(input.goal), 400) : '',
+    // A constraint is an exact value, so it is cut by length only: its own spacing stays.
+    constraints:
+      kind === 'brief' && Array.isArray(input.constraints)
+        ? input.constraints
+            .map(c => str(c).trim().slice(0, 400))
+            .filter(c => c !== '')
+            .slice(0, 20)
+        : [],
     findings: records(input.findings).map(f => {
       const severity = str(f.severity)
       return {
@@ -611,7 +623,9 @@ export function findingsOf(run: Run): Findings {
 
 /** The structured part of a submission, saved beside its markdown. */
 export function structuredOf(sub: Submission): unknown {
-  if (sub.kind === 'brief') return { criteria: sub.criteria }
+  if (sub.kind === 'brief') {
+    return { criteria: sub.criteria, ...(sub.goal === '' ? {} : { goal: sub.goal }), ...(sub.constraints.length === 0 ? {} : { constraints: sub.constraints }) }
+  }
   if (sub.kind === 'review') return { findings: sub.findings }
   if (sub.kind === 'qa') return { results: sub.results }
   if (sub.kind === 'grade') return sub.grade
@@ -621,7 +635,12 @@ export function structuredOf(sub: Submission): unknown {
 export function submitted(run: Run, sub: Submission, artifact: Artifact): Run {
   let next: Run = { ...run, artifacts: [...run.artifacts, artifact] }
   if (sub.kind === 'brief') {
-    next = { ...next, criteria: sub.criteria.map((c): Criterion => ({ ...c, qa: null, pass: null, evidence: '' })) }
+    next = {
+      ...next,
+      criteria: sub.criteria.map((c): Criterion => ({ ...c, qa: null, pass: null, evidence: '' })),
+      goal: sub.goal === '' ? undefined : sub.goal,
+      constraints: sub.constraints.length === 0 ? undefined : sub.constraints,
+    }
   }
   if (sub.kind === 'qa') {
     next = {
@@ -669,6 +688,48 @@ export function submitted(run: Run, sub: Submission, artifact: Artifact): Run {
 /** The latest artifact of a kind. */
 export const latest = (run: Run, kind: string): Artifact | undefined => [...run.artifacts].reverse().find(a => a.kind === kind)
 
+/** A tree id as people read it: its first 12 characters. */
+export const shortId = (id: string): string => id.slice(0, 12)
+
+/**
+ * Whether the newest build recorded no tree and nothing after it did: a stream's build, or a build whose git step
+ * failed. The code has moved on since the last tree the run knows, so that tree and the change file written for
+ * it are not the code as it is.
+ */
+export function isTreeUnknown(run: Run): boolean {
+  for (let i = run.artifacts.length - 1; i >= 0; i--) {
+    const a = run.artifacts[i]
+    if (a?.tree !== undefined && a.tree !== '') return false
+    if (a?.kind === 'build') return true
+  }
+  return false
+}
+
+/**
+ * The newest tree id the run recorded and what recorded it: a build, a grade, or the run's start. Null when the
+ * run recorded none, and when a build newer than every recorded tree has none (isTreeUnknown): an older tree is
+ * never given as the latest.
+ */
+export function latestTree(run: Run): { tree: string; from: string } | null {
+  if (isTreeUnknown(run)) return null
+  for (let i = run.artifacts.length - 1; i >= 0; i--) {
+    const a = run.artifacts[i]
+    if (a?.tree !== undefined && a.tree !== '') return { tree: a.tree, from: a.kind }
+  }
+  const start = run.git?.startTree
+  return start === undefined || start === '' ? null : { tree: start, from: 'start' }
+}
+
+/**
+ * Whether a brief's markdown has a Constraints section: a heading, a bold label or a plain "Constraints:" line.
+ * The roles get the constraints from the submit's `constraints` field alone, so a list that is only written here
+ * reaches nobody who does not read the brief.
+ */
+export const hasConstraintsSection = (markdown: string): boolean => /^[ \t]{0,3}(?:#{1,6}[ \t]*(?:\d+[.)][ \t]*)?Constraints\b|(?:[-*][ \t]+)?(?:\*\*|__)Constraints\b|Constraints[ \t]*:)/im.test(markdown)
+
+/** The tree id of the code the latest grade judged; undefined when that grade recorded none. */
+export const gradedTree = (run: Run): string | undefined => latest(run, 'grade')?.tree || undefined
+
 // ── What the board shows ───────────────────────────────────────────────────────────────────────────
 
 export type View = { run: Run; agents: readonly AgentRun[]; now: number }
@@ -678,7 +739,9 @@ export const isRunOpen = (run: Run): boolean => run.id !== '' && run.endedAt ===
 /**
  * What a run with a build still owes before its report: a check that was left out without anyone saying so.
  * Empty when the report may close the run. A phase the lead marked skipped owes nothing: that is a decision the
- * board shows, with its note. Runs that only review or test have no build and owe nothing.
+ * board shows, with its note. Runs that only review or test have no build and owe nothing. Whether the graded
+ * code is the built code is told by tree id when the latest build and the latest grade both recorded one, and by
+ * their times otherwise (runs saved before tree ids existed, or a submit where git could not be read).
  */
 export function reportDebts(run: Run): string[] {
   const builds = run.artifacts.filter(a => a.kind === 'build')
@@ -692,7 +755,20 @@ export function reportDebts(run: Run): string[] {
   if (owes('grade')) {
     const lastGrade = (run.grades ?? []).at(-1)
     if (lastGrade === undefined) debts.push('The build was never graded.')
-    else if (lastGrade.at < lastBuild) debts.push('A build was submitted after the last grade, and that code was not graded again.')
+    else {
+      const built = builds.reduce((a, b) => (b.at >= a.at ? b : a)).tree
+      const graded = gradedTree(run)
+      if (built !== undefined && built !== '' && graded !== undefined) {
+        // Which of the two came last says what happened, and so what clears the debt. By their order in the run,
+        // not their times: two submits can share a second.
+        const isBuildLast = run.artifacts.findLastIndex(a => a.kind === 'build') > run.artifacts.findLastIndex(a => a.kind === 'grade')
+        if (built !== graded && isBuildLast) {
+          debts.push(`The code changed after the last grade (graded tree ${shortId(graded)}, latest build ${shortId(built)}), and that code was not graded again.`)
+        } else if (built !== graded) {
+          debts.push(`The code was graded on tree ${shortId(graded)}, but the latest build is tree ${shortId(built)}: the code changed between the two. Submit a build for the code as it is, or grade again.`)
+        }
+      } else if (lastGrade.at < lastBuild) debts.push('A build was submitted after the last grade, and that code was not graded again.')
+    }
   }
   return debts
 }
@@ -702,8 +778,24 @@ const HOW_CHECKED: Record<string, string> = { test: 'test', build: 'build', devi
 /**
  * The run's checks as a section for a pull request: each criterion, how it was checked and what was seen.
  * It names no tool, agent, model or score, so it reads as the author's own check list in any repo.
+ *
+ * With `now` (the tree id of the code as it is, or why it could not be taken) the text starts with one line that
+ * says whether that code is the code that was graded. The line names no path; the section starts after it.
  */
-export function evidenceText(run: Run): string {
+export function evidenceText(run: Run, now?: { tree?: string; why?: string }): string {
+  if (now === undefined) return checksText(run)
+  const graded = gradedTree(run)
+  const tree = now.tree
+  const line =
+    tree !== undefined && tree !== '' && graded !== undefined
+      ? tree === graded
+        ? `Code: the code as it is now (tree ${shortId(tree)}) is the code that was graded.`
+        : `Code: changed since the grade (graded tree ${shortId(graded)}, now ${shortId(tree)}). Grade the change before it ships.`
+      : `Code: cannot tell whether this is the graded code (${tree === undefined || tree === '' ? now.why || 'this run recorded no checkout' : 'no grade recorded a tree'}).`
+  return `${line}\n\n${checksText(run)}`
+}
+
+function checksText(run: Run): string {
   if (run.criteria.length === 0) return 'This run has no acceptance criteria, so there is no check record.'
   const one = (text: string): string => clip(text.replace(/\s+/g, ' ').trim(), 220)
   const lines = run.criteria.map(c => {
@@ -714,6 +806,81 @@ export function evidenceText(run: Run): string {
     return `- [${ok ? 'x' : ' '}] ${one(c.text)} (${HOW_CHECKED[c.verify] ?? c.verify}).${state}${seen}`
   })
   return ['## Verification', '', ...lines].join('\n')
+}
+
+/**
+ * The most characters the run facts add to a role's prompt, for a brief of up to 40 criteria and paths of ordinary
+ * length. Past 40 criteria every one still keeps its line, at about 45 characters each.
+ */
+export const FACTS_MAX = 4_000
+
+/** The least of a criterion's text the facts keep: enough to tell it from its neighbours. Its id is never cut. */
+const FACT_FLOOR = 24
+
+/**
+ * The run's facts as one block for a role's prompt, built from state alone: goal, criteria, constraints, checkout,
+ * diff base, change file, latest tree, round and, in a fix round, the grader's fixes. Lines with nothing to say are
+ * left out. The criteria share the room the rest leaves: long ones are clipped, none is dropped, and when they
+ * would fall under their floor the constraints and fixes give room first. Nothing here comes from a build's summary
+ * or markdown (only its tree id), so the grader's block cannot carry the developer's account.
+ */
+export function factsText(run: Run, role: string, now: number): string {
+  const fix = fixRoundOf(run)
+  const git = run.git
+  const tree = latestTree(run)
+  const stale = (file: { to: string }): string => (tree !== null && file.to !== tree.tree ? ' · older than the latest tree' : '')
+  const kinds = [...new Set(run.artifacts.map(a => a.kind))].filter(k => k !== 'report' && !(role === 'grader' && k === 'build'))
+  const round = fix > 0 ? `fix round ${fix}` : run.round === 0 ? 'first try' : `after grade ${run.round} (${run.verdict ?? 'no verdict'})`
+  const head = [
+    '## Run facts (from the crew tool)',
+    '',
+    `Current as of ${fullStamp(now)}. They replace reading the brief or running git for these facts.`,
+    `Run: ${clip(run.title, 80)} · ${round}`,
+    `Goal: ${run.goal !== undefined && run.goal !== '' ? clip(run.goal, 240) : `the request: ${clip(run.task, 240) || '(not given)'}`}`,
+  ]
+  if (git !== undefined && git.checkout !== '') head.push(`Checkout: ${git.checkout}${git.base === '' ? '' : ` · diff base ${shortId(git.base)} (${git.baseFrom})`}`)
+  // When the latest build recorded no tree, the files written for an older tree are not named: a role would read
+  // code that is no longer the change.
+  const isUnknown = isTreeUnknown(run)
+  const change = isUnknown ? undefined : git?.change
+  if (change !== undefined) head.push(`Change file: ${change.path} (base ${shortId(change.from)} → tree ${shortId(change.to)}${stale(change)})`)
+  if (git?.fix !== undefined && fix > 0 && !isUnknown) head.push(`Fix file: ${git.fix.path} (graded tree ${shortId(git.fix.from)} → tree ${shortId(git.fix.to)}${stale(git.fix)})`)
+  if (tree !== null) head.push(`Latest tree: ${tree.tree} (${tree.from})`)
+  else if (isUnknown) head.push('Latest tree: not recorded for the latest build, so no change file is named here: use the diff command your brief gives.')
+  // The start's git problem is told only while something is still missing because of it, and by what is missing now.
+  else if (git?.problem !== undefined && git.problem !== '') head.push(`Git: ${clip(git.problem, 200)}. No tree id or change file was recorded: use the diff command your brief gives.`)
+  if (tree !== null && change === undefined && git?.problem !== undefined && git.problem !== '') head.push(`Git: ${clip(git.problem, 200)}. No change file was recorded: use the diff command your brief gives.`)
+  head.push(`Read with mcp__crew__read when you need more: ${kinds.length > 0 ? kinds.join(', ') : 'nothing submitted yet'}`)
+
+  const constraints = (run.constraints ?? []).map(c => c.replace(/\s*\n\s*/g, ' '))
+  const fixes = fix > 0 ? run.fixes.slice(0, 10) : []
+  /** The constraints and the fixes, each inside a budget of characters shared by its lines. */
+  const rest = (constraintRoom: number, fixRoom: number): string[] => {
+    const sections: string[] = []
+    if (constraints.length > 0) {
+      const per = Math.min(300, Math.max(20, Math.floor(constraintRoom / constraints.length) - 3))
+      const isCut = constraints.some(c => c.length > per)
+      // A constraint is an exact value: it is cut by length only, and the block says when one was.
+      const lines = constraints.map(c => `- ${c.length > per ? `${c.slice(0, per - 1)}…` : c}`)
+      sections.push(['Constraints (word for word):', ...lines, ...(isCut ? ['(Lines ending in … are cut here: read the brief for them in full.)'] : [])].join('\n'))
+    }
+    if (fixes.length > 0) {
+      const per = Math.min(200, Math.max(30, Math.floor(fixRoom / fixes.length) - 3))
+      const more = run.fixes.length - fixes.length
+      sections.push([`Grader's fixes, round ${fix}:`, ...fixes.map(f => `- ${clip(f, per)}`), ...(more > 0 ? [`- (+${more} more: read the grade)`] : [])].join('\n'))
+    }
+    return sections
+  }
+
+  const title = 'Criteria (id [how checked] text):'
+  const prefixes = run.criteria.map(c => `- ${clip(c.id, 10)} [${clip(c.verify, 10)}] `)
+  const fixed = head.join('\n').length + title.length + 2 + prefixes.reduce((n, prefix) => n + prefix.length + 1, 0)
+  const roomFor = (sections: readonly string[]): number => Math.floor((FACTS_MAX - fixed - sections.reduce((n, part) => n + part.length + 2, 0)) / Math.max(1, run.criteria.length))
+  let sections = rest(1_200, 800)
+  if (roomFor(sections) < FACT_FLOOR) sections = rest(500, 300)
+  const per = Math.max(FACT_FLOOR, roomFor(sections))
+  const criteria = run.criteria.length === 0 ? 'Criteria: none in this run yet (no brief was submitted).' : [title, ...run.criteria.map((c, i) => `${prefixes[i] ?? '- '}${clip(c.text, per)}`)].join('\n')
+  return [head.join('\n'), criteria, ...sections].join('\n\n')
 }
 
 /** The agents to draw: this run's, or the session's latest when no run is open, the lead first. */

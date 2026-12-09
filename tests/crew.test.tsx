@@ -18,11 +18,17 @@ import {
   estimateOf,
   etaText,
   evidenceText,
+  FACTS_MAX,
+  factsText,
   findingsOf,
   finished,
   fullStamp,
+  gradedTree,
+  hasConstraintsSection,
+  isTreeUnknown,
   idRanges,
   latestParts,
+  latestTree,
   outcomeOf,
   parseSubmission,
   phaseSet,
@@ -40,6 +46,7 @@ import {
   startRun,
   statusText,
   stepped,
+  structuredOf,
   submitted,
   totals,
   widthOf,
@@ -475,9 +482,23 @@ test('a phase sent back before any grade is not called a fix; one sent back in a
 /** The crew's own tools are registered at session start, so the typed list of tool names does not carry them. */
 const crewTool = ($: Engine, input: Record<string, unknown>) => $.tool.call(input as never)
 
-/** An engine that stores what the crew writes, opens panes and starts agents. */
-function world(on: On) {
+type Ran = { exitCode: number; stdout: string; stderr: string }
+type Call = { argv: readonly string[]; cwd: string | undefined; env: Record<string, string> }
+
+/**
+ * An engine that stores what the crew writes, opens panes and starts agents. Commands are recorded; without a
+ * `git` of its own the world has no repository (git answers as it does outside one), so the run goes on without
+ * tree ids, as a run saved before they existed does.
+ */
+function world(on: On, git?: (args: readonly string[], call: Call) => Ran | undefined) {
   const files = new Map<string, string>()
+  const calls: Call[] = []
+  on('process.run', (_$, e) => {
+    const call: Call = { argv: e.argv, cwd: e.init?.cwd, env: e.init?.env ?? {} }
+    calls.push(call)
+    const ran: Ran = e.argv[0] !== 'git' ? { exitCode: 0, stdout: '', stderr: '' } : git?.(e.argv.slice(1), call) ?? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git' }
+    return { value: { ...ran, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   const opened: string[] = []
   const prompts: string[] = []
   const clock = mock.clock(on, { now: NOW })
@@ -508,8 +529,46 @@ function world(on: On) {
     const { Text } = $.ui.resolve(e)
     return <Text>engine</Text>
   })
-  return { files, opened, clock, prompts }
+  return { files, opened, clock, prompts, calls }
 }
+
+const BASE = 'b'.repeat(40)
+const OTHER_BASE = 'c'.repeat(40)
+const tree = (n: number): string => String(n).repeat(40)
+
+/**
+ * A world with a repository at /repo. `repo.tree` is the tree id the code has now (a test changes it to edit the
+ * code); a diff "writes" a file that names its two ids. `repo.hangs` and `repo.addFails` set up
+ * the failures.
+ */
+function gitWorld(on: On) {
+  const repo = { tree: tree(1), hangs: false, addFails: false }
+  const seen = world(on, (args, call) => {
+    const ok = (stdout = ''): Ran => ({ exitCode: 0, stdout: `${stdout}\n`, stderr: '' })
+    const no: Ran = { exitCode: 1, stdout: '', stderr: '' }
+    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return ok('/repo')
+    if (args[0] === 'rev-parse' && args.includes('--end-of-options')) return args.at(-1) === 'release^{commit}' ? ok(OTHER_BASE) : args.at(-1) === 'origin/main^{commit}' ? ok(BASE) : no
+    if (args[0] === 'rev-parse' && args[1] === '--git-path') return ok(`.git/index\n.git/${args[4] ?? ''}`)
+    if (args[0] === 'rev-parse' && String(args.at(-1)).endsWith('^{tree}')) return ok(tree(0))
+    if (args[0] === 'add') {
+      if (repo.hangs) throw new Error('The command timed out')
+      // git warns before it fails: the reason is the failure, not the first line.
+      if (repo.addFails) return { exitCode: 128, stdout: '', stderr: "warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it\nerror: open(\"secret/key\"): Permission denied\nfatal: adding files failed\n" }
+      return ok()
+    }
+    if (args[0] === 'write-tree') return ok(repo.tree)
+    if (args[0] === 'diff') {
+      const out = args.find(a => a.startsWith('--output='))?.slice('--output='.length) ?? ''
+      seen.files.set(out, `diff ${args.at(-2)} ${args.at(-1)} in ${call.cwd}`)
+      return ok()
+    }
+    return undefined
+  })
+  return { ...seen, repo }
+}
+
+const spawnRole = ($: Engine, role: string, prompt: string, more: Record<string, unknown> = {}) =>
+  $.agent.spawn({ prompt, description: role, subagentType: role, tool_use_id: `s-${role}`, provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: false, fork: false, ...more })
 
 const PANE = { plugin: 'crew', component: 'Pane', requestId: 'crew-board', props: { title: 'Crew', isFocused: false, bodyColumns: 90, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} } } as const
 const BAND = { plugin: 'crew', component: 'AbovePrompt', requestId: 'band', props: { hasSurvey: false, isWorking: true, maxRows: 8, bodyColumns: 120, scroll: { offset: 0, bodyRows: 8 }, view: {} } } as const
@@ -822,4 +881,425 @@ test('a report waits for the checks a build is owed, and the check record reads 
   expect(record).toContain('- [x] The total is never negative (test). totals_test passes')
   expect(record).toContain('- [ ] The badge shows on the cart screen (on a device). **Not checked.**')
   expect(record).not.toMatch(/crew|grader|agent|score|\/100/i)
+})
+
+const GIT_DIR = '/Users/test/.claude/crew/runs/20261104-1500-cart-total'
+const startCart = ($: Engine, more: Record<string, unknown> = {}) => crewTool($, { tool: 'mcp__crew__start_run', tool_use_id: 'g1', title: 'Cart total', size: 'M', task: 'Fix the cart total', repo: 'shop @ fix/cart', base: 'origin/main', ...more })
+const submitKind = ($: Engine, kind: string, more: Record<string, unknown> = {}) => crewTool($, { tool: 'mcp__crew__submit', tool_use_id: `g-${kind}`, kind, summary: 's', markdown: kind, ...more })
+const gradeOf = (verdict: 'pass' | 'fail') => ({ grade: { verdict, score: verdict === 'pass' ? 92 : 60, criteria: [], fixes: verdict === 'pass' ? [] : [{ title: 'Round the total half up' }] } })
+
+test('a build submit takes the tree id itself and writes the change file, through a temporary index that never is the checkout\'s own', { options: ZONE }, async ($, on) => {
+  const { files, calls, repo, prompts } = gitWorld(on)
+  const started = String((await startCart($)).result)
+  // The code already differs from the base when the run starts (a review of a branch), so the change file is there at once.
+  expect(started).toContain(`Checkout: /repo, diff base ${BASE.slice(0, 12)} (origin/main). Each build submit records the code's tree id and writes the change file; what already differs from that base is in ${GIT_DIR}/change.diff.`)
+  expect(files.get(`${GIT_DIR}/change.diff`)).toBe(`diff ${BASE} ${tree(1)} in /repo`)
+
+  repo.tree = tree(2)
+  const built = await submitKind($, 'build', { summary: 'DEV-ACCOUNT' })
+  expect(String(built.result)).toBe(`Saved the build to ${GIT_DIR}/build.md. Tree ${tree(2)}; change file ${GIT_DIR}/change.diff (base ${BASE.slice(0, 12)} → ${tree(2).slice(0, 12)}).`)
+  expect(built.isError === true).toBe(false)
+  expect(files.get(`${GIT_DIR}/change.diff`)).toBe(`diff ${BASE} ${tree(2)} in /repo`)
+  expect(files.get(`${GIT_DIR}/build.md`)).toContain('build')
+
+  // The recipe, call by call: the index is copied to a file in the git directory, and only that copy is written to.
+  const git = calls.filter(c => c.argv[0] === 'git')
+  const writes = git.filter(c => c.argv[1] === 'add' || c.argv[1] === 'write-tree')
+  expect(writes.length).toBe(4)
+  for (const c of writes) {
+    expect(c.env.GIT_INDEX_FILE).toMatch(/^\/repo\/\.git\/tree-index-[a-z0-9]+-\d+$/)
+    expect(c.cwd).toBe('/repo')
+  }
+  expect(git.filter(c => c.argv[1] === 'add').every(c => c.argv.join(' ') === 'git add -A')).toBe(true)
+  const temps = [...new Set(writes.map(c => c.env.GIT_INDEX_FILE ?? ''))]
+  expect(temps.length).toBe(2)
+  for (const temp of temps) {
+    expect(calls.some(c => c.argv.join(' ') === `cp /repo/.git/index ${temp}`)).toBe(true)
+    expect(calls.some(c => c.argv.join(' ') === `rm -f ${temp} ${temp}.lock`)).toBe(true)
+  }
+  // Nothing that moves the checkout, its index or its history is ever run, and no other git call sets an index.
+  expect(git.some(c => /^(checkout|reset|stash|commit|restore|clean|switch|rm|mv|apply|merge|rebase|push|fetch|pull)$/.test(c.argv[1] ?? ''))).toBe(false)
+  expect(git.filter(c => !writes.includes(c)).some(c => 'GIT_INDEX_FILE' in c.env)).toBe(false)
+  expect(calls.some(c => c.argv[0] === 'rm' && c.argv.includes('/repo/.git/index'))).toBe(false)
+
+  // The tree rides on the build's artifact: the next role's facts name it.
+  await spawnRole($, 'crew:reviewer', 'Review it')
+  expect(prompts.at(-1)).toContain(`Latest tree: ${tree(2)} (build)`)
+})
+
+test('without a repository, or with a git that hangs, the build is still saved and the answer says what was not recorded', { options: ZONE }, async ($, on) => {
+  const { files } = world(on)
+  expect(String((await startCart($)).result)).toContain('Git: not a git repository (or any of the parent directories): .git. The run goes on without tree ids or change files.')
+  const built = await submitKind($, 'build')
+  expect(String(built.result)).toBe(`Saved the build to ${GIT_DIR}/build.md. Not recorded: the tree id and change file (not a git repository (or any of the parent directories): .git).`)
+  expect(built.isError === true).toBe(false)
+  expect(files.has(`${GIT_DIR}/build.md`)).toBe(true)
+  expect(files.has(`${GIT_DIR}/change.diff`)).toBe(false)
+  const graded = String((await submitKind($, 'grade', gradeOf('pass'))).result)
+  expect(graded).toContain('Graded pass 92/100 (round 1). Its tree id could not be recorded (not a git repository')
+  // With no tree id on either side the report falls back to the times: build, then grade, owes nothing.
+  await crewTool($, { tool: 'mcp__crew__set_phase', tool_use_id: 'p1', phase: 'check', state: 'skipped', note: 'test' })
+  expect(String((await submitKind($, 'report')).result)).toBe(`Saved the report to ${GIT_DIR}/report.md.`)
+})
+
+test('a git that does not answer costs a build nothing but its tree id, and the temporary index is still removed', { options: ZONE }, async ($, on) => {
+  const { files, calls, repo } = gitWorld(on)
+  await startCart($)
+  repo.hangs = true
+  const before = calls.length
+  const built = await submitKind($, 'build')
+  expect(String(built.result)).toBe(`Saved the build to ${GIT_DIR}/build.md. Not recorded: the tree id and change file (git did not start, or did not answer in 120 s).`)
+  expect(built.isError === true).toBe(false)
+  expect(files.has(`${GIT_DIR}/build.md`)).toBe(true)
+  const after = calls.slice(before)
+  const temp = after.find(c => c.argv[1] === 'add')?.env.GIT_INDEX_FILE ?? 'none'
+  expect(after.some(c => c.argv.join(' ') === `rm -f ${temp} ${temp}.lock`)).toBe(true)
+  expect(after.some(c => c.argv[1] === 'write-tree' || c.argv[1] === 'diff')).toBe(false)
+})
+
+test('a fix round writes the fix file from the graded tree, the report compares tree ids, and the check record says whether the code is the graded code', { options: ZONE }, async ($, on) => {
+  const { files, calls, repo, prompts } = gitWorld(on)
+  await startCart($)
+  await submitKind($, 'brief', { goal: 'The cart total is right to the cent', constraints: ['Rounding: half up'], criteria: [{ id: 'C1', text: 'The total of 3 × 0.335 is 1.01', verify: 'test' }] })
+  await submitKind($, 'build')
+  await submitKind($, 'review', { findings: [] })
+  const failed = String((await submitKind($, 'grade', gradeOf('fail'))).result)
+  expect(failed).toBe(`Saved the grade to ${GIT_DIR}/grade.md. Graded fail 60/100 (round 1). Judged on tree ${tree(1).slice(0, 12)}.`)
+  expect(files.has(`${GIT_DIR}/fix.diff`)).toBe(false)
+
+  // The fix: the code changes, and the fix's build names both files.
+  repo.tree = tree(3)
+  const fixed = String((await submitKind($, 'build')).result)
+  expect(fixed).toBe(
+    `Saved the build to ${GIT_DIR}/build-r2.md. Tree ${tree(3)}; change file ${GIT_DIR}/change.diff (base ${BASE.slice(0, 12)} → ${tree(3).slice(0, 12)}); fix file ${GIT_DIR}/fix.diff (graded ${tree(1).slice(0, 12)} → ${tree(3).slice(0, 12)}).`,
+  )
+  expect(files.get(`${GIT_DIR}/fix.diff`)).toBe(`diff ${tree(1)} ${tree(3)} in /repo`)
+  expect(files.get(`${GIT_DIR}/change.diff`)).toBe(`diff ${BASE} ${tree(3)} in /repo`)
+
+  // A role of the fix round gets the fix file and the grader's fixes with its facts.
+  await spawnRole($, 'crew:reviewer', 'Review the fix')
+  expect(prompts.at(-1)).toContain('Run: Cart total · fix round 1')
+  expect(prompts.at(-1)).toContain(`Fix file: ${GIT_DIR}/fix.diff (graded tree ${tree(1).slice(0, 12)} → tree ${tree(3).slice(0, 12)})`)
+  expect(prompts.at(-1)).toContain("Grader's fixes, round 1:\n- Round the total half up")
+
+  // The report: the latest build's tree is not the graded tree, whatever the clock says.
+  const early = String((await submitKind($, 'report')).result)
+  expect(early).toContain(`The code changed after the last grade (graded tree ${tree(1).slice(0, 12)}, latest build ${tree(3).slice(0, 12)}), and that code was not graded again.`)
+  await submitKind($, 'grade', gradeOf('pass'))
+
+  // The check record's first line: the same code, then code that changed after the grade. Only the lead gets it.
+  const same = String((await crewTool($, { tool: 'mcp__crew__read', tool_use_id: 'e1', kind: 'evidence' })).result)
+  expect(same.split('\n')[0]).toBe(`Code: the code as it is now (tree ${tree(3).slice(0, 12)}) is the code that was graded.`)
+  expect(same.split('\n').slice(1, 3)).toEqual(['', '## Verification'])
+  repo.tree = tree(4)
+  const changed = String((await crewTool($, { tool: 'mcp__crew__read', tool_use_id: 'e2', kind: 'evidence' })).result)
+  expect(changed.split('\n')[0]).toBe(`Code: changed since the grade (graded tree ${tree(3).slice(0, 12)}, now ${tree(4).slice(0, 12)}). Grade the change before it ships.`)
+  for (const record of [same, changed]) expect(record).not.toMatch(/crew|grader|agent|score|\/repo|\/Users/i)
+  const gitCalls = calls.length
+  expect(String((await crewTool($, { tool: 'mcp__crew__read', tool_use_id: 'e3', kind: 'evidence', agentId: 'id-crew:reviewer' })).result)).toContain('for the lead')
+  expect(calls.length).toBe(gitCalls)
+  // The graded code is the built code: the report closes the run.
+  expect(String((await submitKind($, 'report')).result)).toBe(`Saved the report to ${GIT_DIR}/report.md.`)
+})
+
+test('a stream\'s build does no git, and start_run measures from the code as it is unless a base is given', { options: ZONE }, async ($, on) => {
+  const { calls, repo, files } = gitWorld(on)
+  // No base given: the run builds, so the change is measured from the code as the run found it, and nothing the
+  // branch already had is in the change file. No change file exists until a build is submitted.
+  const started = String((await startCart($, { checkout: '/elsewhere/wt', base: undefined })).result)
+  expect(started).toContain(`Checkout: /repo, diff base ${tree(1).slice(0, 12)} (the code when the run started). Each build submit records the code's tree id and writes the change file.`)
+  expect(started).not.toContain('already differs')
+  expect(files.has(`${GIT_DIR}/change.diff`)).toBe(false)
+  expect(calls.find(c => c.argv.join(' ') === 'git rev-parse --show-toplevel')?.cwd).toBe('/elsewhere/wt')
+  expect(calls.some(c => c.argv[1] === 'merge-base')).toBe(false)
+  repo.tree = tree(2)
+  expect(String((await submitKind($, 'build')).result)).toBe(`Saved the build to ${GIT_DIR}/build.md. Tree ${tree(2)}; change file ${GIT_DIR}/change.diff (base ${tree(1).slice(0, 12)} → ${tree(2).slice(0, 12)}).`)
+  expect(files.get(`${GIT_DIR}/change.diff`)).toBe(`diff ${tree(1)} ${tree(2)} in /repo`)
+  // The saved build names the code it is about.
+  expect(files.get(`${GIT_DIR}/build.md`)).toMatch(new RegExp(`^<!-- build by lead · .* · tree ${tree(2)} -->`))
+  repo.tree = tree(1)
+  const before = calls.length
+  const part = await submitKind($, 'build', { part: 'ios' })
+  expect(String(part.result)).toBe(`Saved the build (ios) to ${GIT_DIR}/build-ios.md.`)
+  expect(calls.length).toBe(before)
+  for (const kind of ['review', 'plan']) await submitKind($, kind, { findings: [] })
+  expect(calls.length).toBe(before)
+
+  // A given base is resolved to a commit before anything uses it; text that names none starts the run without one.
+  const given = String((await startCart($, { base: 'release' })).result)
+  expect(given).toContain(`diff base ${OTHER_BASE.slice(0, 12)} (release)`)
+  expect(calls.some(c => c.argv.join(' ') === 'git rev-parse --verify --quiet --end-of-options release^{commit}')).toBe(true)
+  const bad = String((await startCart($, { base: '--output=/tmp/x' })).result)
+  expect(bad).toContain('Run 20261104-1500-cart-total started')
+  expect(bad).toContain('Checkout: /repo. Git: the diff base given to start_run names no commit. Builds record a tree id but no change file')
+  expect(calls.some(c => c.argv[1] === 'diff' && c.argv.some(a => a.includes('/tmp/x')))).toBe(false)
+  expect(String((await submitKind($, 'build')).result)).toBe(`Saved the build to ${GIT_DIR}/build.md. Tree ${tree(1)}. Not recorded: the change file (the diff base given to start_run names no commit).`)
+})
+
+test('a crew role spawned in an open run gets the run facts once; the grader never the developer\'s account; a resumed or other agent nothing', { options: { ...ZONE, notes: 'Tracker cards: scripts/cards.py <url>' } }, async ($, on) => {
+  const { files, prompts } = gitWorld(on)
+  // No run open: a crew role gets its notes and no facts.
+  await spawnRole($, 'crew:reviewer', 'Review it')
+  expect(prompts.at(-1)).toContain('## Standing notes from the user')
+  expect(prompts.at(-1)).not.toContain('## Run facts')
+
+  await startCart($)
+  await submitKind($, 'brief', {
+    goal: 'The cart total is right to the cent',
+    constraints: ['Version: 2.4.1', 'Copy:  "Total  due"'],
+    criteria: [{ id: 'C1', text: 'The total of 3 × 0.335 is 1.01', verify: 'test' }, { id: 'C2', text: 'The badge shows on the cart screen', verify: 'device' }],
+  })
+  expect(JSON.parse(files.get(`${GIT_DIR}/brief.json`) ?? '{}')).toEqual({
+    criteria: [{ id: 'C1', text: 'The total of 3 × 0.335 is 1.01', verify: 'test' }, { id: 'C2', text: 'The badge shows on the cart screen', verify: 'device' }],
+    goal: 'The cart total is right to the cent',
+    constraints: ['Version: 2.4.1', 'Copy:  "Total  due"'],
+  })
+  await submitKind($, 'build', { summary: 'DEV-ACCOUNT-SUMMARY', markdown: 'DEV-ACCOUNT-BODY' })
+
+  await spawnRole($, 'crew:reviewer', 'Review it')
+  const facts = prompts.at(-1) ?? ''
+  expect(facts.startsWith('Review it\n\n## Standing notes from the user (they hold for every crew run)\n\nTracker cards: scripts/cards.py <url>\n\n## Run facts (from the crew tool)\n\nCurrent as of 4 Nov 2026 at 15:00 (Kosova time).')).toBe(true)
+  expect(facts.match(/## Run facts/g)?.length).toBe(1)
+  for (const line of [
+    'Run: Cart total · first try',
+    'Goal: The cart total is right to the cent',
+    `Checkout: /repo · diff base ${BASE.slice(0, 12)} (origin/main)`,
+    `Change file: ${GIT_DIR}/change.diff (base ${BASE.slice(0, 12)} → tree ${tree(1).slice(0, 12)})`,
+    `Latest tree: ${tree(1)} (build)`,
+    'Read with mcp__crew__read when you need more: brief, build',
+    'Criteria (id [how checked] text):\n- C1 [test] The total of 3 × 0.335 is 1.01\n- C2 [device] The badge shows on the cart screen',
+    'Constraints (word for word):\n- Version: 2.4.1\n- Copy:  "Total  due"',
+  ]) {
+    expect(facts).toContain(line)
+  }
+  expect(facts).not.toContain('Fix file')
+  expect(facts).not.toContain("Grader's fixes")
+  expect(facts.length).toBeLessThan('Review it'.length + 200 + FACTS_MAX)
+
+  // The grader: the same facts, the build's tree, and nothing of what the developer wrote about its work.
+  await spawnRole($, 'crew:grader', 'Grade it')
+  const graders = prompts.at(-1) ?? ''
+  expect(graders).toContain(`Latest tree: ${tree(1)} (build)`)
+  expect(graders).toContain('Read with mcp__crew__read when you need more: brief\n')
+  expect(graders).not.toMatch(/DEV-ACCOUNT/)
+  expect(facts).not.toMatch(/DEV-ACCOUNT/)
+
+  // A resumed crew agent and an agent that is no crew role keep the prompt they were given, byte for byte.
+  await spawnRole($, 'crew:reviewer', 'Carry on', { resume: { agentId: 'id-crew:reviewer' } })
+  expect(prompts.at(-1)).toBe('Carry on')
+  await spawnRole($, 'Explore', 'Look around')
+  expect(prompts.at(-1)).toBe('Look around')
+
+  // A closed run: no facts either.
+  await crewTool($, { tool: 'mcp__crew__set_phase', tool_use_id: 'p1', phase: 'check', state: 'skipped', note: 'test' })
+  await submitKind($, 'grade', gradeOf('pass'))
+  await submitKind($, 'report')
+  await spawnRole($, 'crew:qa', 'Check it')
+  expect(prompts.at(-1)).not.toContain('## Run facts')
+})
+
+test('the report owes a grade by tree id, and by the times when either id is missing', () => {
+  const at = { path: '/r/x.md', summary: '', round: 0 }
+  const build = sub({ kind: 'build', summary: 's', markdown: 'b' })
+  const grade = sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict: 'pass', score: 90, criteria: [], fixes: [] } })
+  let m = startRun({ title: 'Fix', size: 'M', task: 'x', repo: 'r @ b', phases: [] }, NOW, '/r', 'x')
+  m = { ...m, phases: m.phases.map(p => (p.id === 'check' ? { ...p, state: 'skipped' as const } : p)) }
+  m = submitted(m, build, { ...at, kind: 'build', at: NOW, tree: tree(1) })
+  m = submitted(m, grade, { ...at, kind: 'grade', at: NOW + 1000, tree: tree(1) })
+  expect([latestTree(m), gradedTree(m)]).toEqual([{ tree: tree(1), from: 'grade' }, tree(1)])
+  expect(reportDebts(m)).toEqual([])
+  // A later build of the very same code (a build submitted again, or the merged streams) owes nothing: the id decides, not the clock.
+  const same = submitted(m, build, { ...at, kind: 'build', at: NOW + 2000, tree: tree(1) })
+  expect(reportDebts(same)).toEqual([])
+  // Other code after the grade is owed a grade.
+  const other = submitted(m, build, { ...at, kind: 'build', at: NOW + 2000, tree: tree(2) })
+  expect(reportDebts(other)).toEqual([`The code changed after the last grade (graded tree ${tree(1).slice(0, 12)}, latest build ${tree(2).slice(0, 12)}), and that code was not graded again.`])
+  // Code that changed between the build and the grade (the graded tree is not the built one) is owed one too, though the grade is the later of the two:
+  // the text says which way round it was, and that a build for the code as it is clears it.
+  const drift = submitted(submitted(startRun({ title: 'Fix', size: 'M', task: 'x', repo: 'r @ b', phases: [] }, NOW, '/r', 'x'), build, { ...at, kind: 'build', at: NOW, tree: tree(1) }), grade, { ...at, kind: 'grade', at: NOW + 1000, tree: tree(5) })
+  expect(reportDebts({ ...drift, phases: drift.phases.map(p => (p.id === 'check' ? { ...p, state: 'skipped' as const } : p)) })).toEqual([
+    `The code was graded on tree ${tree(5).slice(0, 12)}, but the latest build is tree ${tree(1).slice(0, 12)}: the code changed between the two. Submit a build for the code as it is, or grade again.`,
+  ])
+  // An id missing on either side (a run saved before 1.0.0, a submit where git failed): the 0.4.0 rule, by the times.
+  const noBuildId = submitted(m, build, { ...at, kind: 'build', at: NOW + 2000 })
+  expect(reportDebts(noBuildId)).toEqual(['A build was submitted after the last grade, and that code was not graded again.'])
+  const noGradeId = submitted(submitted(m, build, { ...at, kind: 'build', at: NOW + 2000, tree: tree(2) }), grade, { ...at, kind: 'grade', at: NOW + 3000 })
+  expect(gradedTree(noGradeId)).toBe(undefined)
+  expect(reportDebts(noGradeId)).toEqual([])
+  const old: Run = { ...m, artifacts: m.artifacts.map(({ tree: _tree, ...a }) => a) }
+  expect(reportDebts(old)).toEqual([])
+  expect(latestTree(old)).toBe(null)
+  // The run's start tree is the latest only until a build: a build that recorded none leaves the latest tree unknown.
+  const started = { checkout: '/repo', base: BASE, baseFrom: 'main', startTree: tree(7) }
+  expect(latestTree({ ...old, git: started })).toBe(null)
+  expect(latestTree({ ...old, artifacts: [], git: started })).toEqual({ tree: tree(7), from: 'start' })
+})
+
+test('the check record\'s first line: the graded code, changed code, or why it cannot be told; never a path or a word about who checked', () => {
+  const at = { path: '/r/x.md', summary: '', round: 0, at: NOW }
+  let run = submitted(feature(), sub({ kind: 'brief', summary: 's', markdown: 'b', criteria: [{ id: 'C1', text: 'One', verify: 'test' }] }), { ...at, kind: 'brief' })
+  const first = (now?: { tree?: string; why?: string }) => evidenceText(run, now).split('\n')[0]
+  // No grade yet, then a grade that recorded no tree (a run saved before 1.0.0).
+  expect(first({ tree: tree(1) })).toBe('Code: cannot tell whether this is the graded code (no grade recorded a tree).')
+  run = submitted(run, sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict: 'pass', score: 90, criteria: [{ id: 'C1', pass: true, evidence: 'ok' }], fixes: [] } }), { ...at, kind: 'grade' })
+  expect(first({ tree: tree(1) })).toBe('Code: cannot tell whether this is the graded code (no grade recorded a tree).')
+  expect(first({})).toBe('Code: cannot tell whether this is the graded code (this run recorded no checkout).')
+  run = submitted(run, sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict: 'pass', score: 90, criteria: [{ id: 'C1', pass: true, evidence: 'ok' }], fixes: [] } }), { ...at, kind: 'grade', tree: tree(1) })
+  expect(first({ tree: tree(1) })).toBe(`Code: the code as it is now (tree ${tree(1).slice(0, 12)}) is the code that was graded.`)
+  expect(first({ tree: tree(2) })).toBe(`Code: changed since the grade (graded tree ${tree(1).slice(0, 12)}, now ${tree(2).slice(0, 12)}). Grade the change before it ships.`)
+  expect(first({ why: 'git: not a git repository' })).toBe('Code: cannot tell whether this is the graded code (git: not a git repository).')
+  for (const now of [{ tree: tree(1) }, { tree: tree(2) }, { why: 'git: not a git repository' }, {}]) {
+    const record = evidenceText(run, now)
+    expect(record.split('\n').slice(1, 3)).toEqual(['', '## Verification'])
+    expect(record).not.toMatch(/crew|grader|agent|score|\/100|\/r\//i)
+  }
+  // Without the code's state the record is the section alone, as before; a run with no criteria still gets its line.
+  expect(evidenceText(run).startsWith('## Verification')).toBe(true)
+  expect(evidenceText(feature(), { tree: tree(1) })).toBe('Code: cannot tell whether this is the graded code (no grade recorded a tree).\n\nThis run has no acceptance criteria, so there is no check record.')
+})
+
+test('the run facts stay inside their bound: long criteria are clipped, none is dropped, and a run without git or a brief still reads true', () => {
+  const at = { path: '/r/x.md', summary: 'DEV-SUMMARY', round: 0, at: NOW }
+  const many = Array.from({ length: 40 }, (_, i) => ({ id: `C${i + 1}`, text: `Criterion ${i + 1}: ${'x'.repeat(500)}`.slice(0, 500), verify: i % 2 === 0 ? 'review' : 'device' }))
+  const constraints = Array.from({ length: 25 }, (_, i) => `Constraint ${i + 1}: ${'v'.repeat(380)}`)
+  const brief = sub({ kind: 'brief', summary: 's', markdown: 'b', goal: `  The goal ${'g'.repeat(600)}`, constraints: [...constraints, '', 7], criteria: many })
+  expect([brief.goal.length, brief.constraints.length, brief.constraints[0]?.length]).toEqual([400, 20, 394])
+  expect(structuredOf(brief)).toEqual({ criteria: many, goal: brief.goal, constraints: brief.constraints })
+  // A brief without them saves neither, and a kind that is no brief never carries them.
+  expect(structuredOf(sub({ kind: 'brief', summary: 's', markdown: 'b', criteria: many.slice(0, 1) }))).toEqual({ criteria: many.slice(0, 1) })
+  expect(sub({ kind: 'plan', summary: 's', markdown: 'p', goal: 'g', constraints: ['c'] }).constraints).toEqual([])
+
+  const git = { checkout: '/Users/test/code/shop-app', base: BASE, baseFrom: 'origin/main', startTree: tree(1), change: { path: '/Users/test/.claude/crew/runs/x/change.diff', from: BASE, to: tree(2) }, fix: { path: '/Users/test/.claude/crew/runs/x/fix.diff', from: tree(1), to: tree(2) } }
+  let run: Run = { ...feature(), title: `A long title ${'t'.repeat(300)}`, git }
+  run = submitted(run, brief, { ...at, kind: 'brief' })
+  expect([run.goal, run.constraints?.length]).toEqual([brief.goal, 20])
+  run = submitted(run, sub({ kind: 'build', summary: 'DEV-SUMMARY', markdown: 'DEV-BODY' }), { ...at, kind: 'build', tree: tree(2) })
+  run = submitted(run, sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict: 'fail', score: 50, criteria: [], fixes: Array.from({ length: 14 }, (_, i) => ({ title: `Fix ${i + 1}: ${'f'.repeat(400)}` })) } }), { ...at, kind: 'grade', tree: tree(2) })
+  for (const role of ['developer', 'reviewer', 'qa', 'grader']) {
+    const text = factsText(run, role, NOW)
+    expect(text.length).toBeLessThanOrEqual(FACTS_MAX)
+    for (const c of many) expect(text).toContain(`\n- ${c.id} [${c.verify}] Criterion ${c.id.slice(1)}: `)
+    expect(text.match(/^- Constraint \d+: /gm)?.length).toBe(20)
+    expect(text).toContain('(Lines ending in … are cut here: read the brief for them in full.)')
+    expect(text).toContain("Grader's fixes, round 1:\n- Fix 1: ")
+    expect(text).toContain('- (+4 more: read the grade)')
+    expect(text).toContain('fix round 1')
+    expect(text).toContain(`Fix file: /Users/test/.claude/crew/runs/x/fix.diff (graded tree ${tree(1).slice(0, 12)} → tree ${tree(2).slice(0, 12)})`)
+    expect(text).not.toMatch(/DEV-/)
+    expect(text.includes('more: brief, build, grade')).toBe(role !== 'grader')
+  }
+  expect(factsText(run, 'grader', NOW)).toContain('more: brief, grade\n')
+  // A change file older than the latest tree says so.
+  const moved = submitted({ ...run, verdict: null }, sub({ kind: 'build', summary: 's', markdown: 'b' }), { ...at, kind: 'build', round: 1, tree: tree(3) })
+  expect(factsText(moved, 'reviewer', NOW)).toContain(`→ tree ${tree(2).slice(0, 12)} · older than the latest tree)`)
+
+  // A run saved before 1.0.0 (no git, no goal), and one where git failed: no git lines, the request for a goal, the reason once.
+  const old = submitted(feature(), sub({ kind: 'brief', summary: 's', markdown: 'b', criteria: many.slice(0, 2) }), { ...at, kind: 'brief' })
+  const plain = factsText(old, 'qa', NOW)
+  expect(plain).toContain('Goal: the request: Add dark mode')
+  expect(plain).not.toMatch(/Checkout|Change file|Latest tree|Git:|Constraints|fixes/)
+  expect(factsText({ ...old, git: { checkout: '', base: '', baseFrom: '', problem: 'not a git repository' } }, 'qa', NOW)).toContain('Git: not a git repository. No tree id or change file was recorded')
+  expect(factsText(feature(), 'pm', NOW)).toContain('Criteria: none in this run yet (no brief was submitted).')
+  // Far past any real brief the texts reach their floor and the block grows by a line per criterion, ids intact.
+  const huge = submitted(feature(), sub({ kind: 'brief', summary: 's', markdown: 'b', criteria: Array.from({ length: 150 }, (_, i) => ({ id: `C${i + 1}`, text: 'y'.repeat(300), verify: 'test' })) }), { ...at, kind: 'brief' })
+  const wide = factsText(huge, 'qa', NOW)
+  expect(wide.match(/^- C\d+ \[test\] y{23}…$/gm)?.length).toBe(150)
+  expect(wide.length).toBeLessThan(FACTS_MAX + 150 * 45)
+})
+
+test('a build whose tree was not recorded leaves no older tree or change file in the facts, and a git problem is told only while it holds', { options: ZONE }, async ($, on) => {
+  const { files, repo, prompts, clock } = gitWorld(on)
+  // git hangs while the run starts: the base is known, the start tree is not.
+  repo.hangs = true
+  expect(String((await startCart($)).result)).toContain(`Checkout: /repo, diff base ${BASE.slice(0, 12)} (origin/main). Each build submit records the code's tree id and writes the change file. Git: git did not start, or did not answer in 120 s.`)
+  const facts = async (role: string): Promise<string> => {
+    await spawnRole($, role, 'Go')
+    return (prompts.at(-1) ?? '').split('## Run facts (from the crew tool)')[1] ?? ''
+  }
+  expect(await facts('crew:developer')).toContain('Git: git did not start, or did not answer in 120 s. No tree id or change file was recorded: use the diff command your brief gives.')
+
+  // A brief whose Constraints are only in its markdown: the answer says the roles will not get them. With the field, it is silent.
+  const criteria = [{ id: 'C1', text: 'The total is right', verify: 'test' }]
+  const unsent = String((await submitKind($, 'brief', { markdown: '# Brief\n\n## Constraints\n- Rounding: half up', criteria })).result)
+  expect(unsent).toBe(`Saved the brief to ${GIT_DIR}/brief.md. Its markdown has a Constraints section, but no \`constraints\` were passed: the roles will not get them with their facts. Submit the brief again with \`constraints\`, one string each.`)
+  expect(String((await submitKind($, 'brief', { markdown: '# Brief\n\n## Constraints\n- Rounding: half up', criteria, constraints: ['Rounding: half up'] })).result)).toBe(`Saved the brief to ${GIT_DIR}/brief.md.`)
+
+  // git answers again: the build records its tree and the change file, and the start's problem is no longer told.
+  repo.hangs = false
+  await submitKind($, 'build')
+  const first = await facts('crew:reviewer')
+  expect(first).toContain(`Change file: ${GIT_DIR}/change.diff (base ${BASE.slice(0, 12)} → tree ${tree(1).slice(0, 12)})`)
+  expect(first).toContain(`Latest tree: ${tree(1)} (build)`)
+  expect(first).not.toContain('Git:')
+  await submitKind($, 'review', { findings: [] })
+  await submitKind($, 'grade', gradeOf('fail'))
+
+  // The fix's build fails in git (warnings first, then the failure): its answer gives git's reason, not the warning.
+  repo.tree = tree(3)
+  repo.addFails = true
+  await clock.advance(60_000)
+  expect(String((await submitKind($, 'build')).result)).toBe(`Saved the build to ${GIT_DIR}/build-r2.md. Not recorded: the tree id and change file (adding files failed).`)
+  // Whoever checks the fix is not told that the graded tree and its change file are the code as it is.
+  for (const role of ['crew:reviewer', 'crew:grader']) {
+    const stale = await facts(role)
+    expect(stale).toContain('fix round 1')
+    expect(stale).toContain('Latest tree: not recorded for the latest build, so no change file is named here: use the diff command your brief gives.')
+    expect(stale).not.toMatch(/Change file|Fix file/)
+    expect(stale).not.toContain(tree(1))
+  }
+  // The report still compares the times when the latest build has no id.
+  expect(String((await submitKind($, 'report')).result)).toContain('A build was submitted after the last grade, and that code was not graded again.')
+
+  // The next build that git answers for brings the tree, the change file and the fix file back.
+  repo.addFails = false
+  await submitKind($, 'build')
+  const again = await facts('crew:reviewer')
+  expect(again).toContain(`Change file: ${GIT_DIR}/change.diff (base ${BASE.slice(0, 12)} → tree ${tree(3).slice(0, 12)})`)
+  expect(again).toContain(`Fix file: ${GIT_DIR}/fix.diff (graded tree ${tree(1).slice(0, 12)} → tree ${tree(3).slice(0, 12)})`)
+  expect(again).toContain(`Latest tree: ${tree(3)} (build)`)
+  expect(files.get(`${GIT_DIR}/fix.diff`)).toBe(`diff ${tree(1)} ${tree(3)} in /repo`)
+})
+
+test('the latest tree is unknown after a build without one, a stream\'s build included, and the facts then name no change file', () => {
+  const at = { path: '/r/x.md', summary: '', round: 0, at: NOW }
+  const build = sub({ kind: 'build', summary: 's', markdown: 'b' })
+  const grade = sub({ kind: 'grade', summary: 's', markdown: 'g', grade: { verdict: 'fail', score: 50, criteria: [], fixes: [{ title: 'Fix it' }] } })
+  const git = { checkout: '/repo', base: BASE, baseFrom: 'main', startTree: tree(1), change: { path: '/runs/x/change.diff', from: BASE, to: tree(1) }, fix: { path: '/runs/x/fix.diff', from: tree(1), to: tree(2) } }
+  const start: Run = { ...feature(), git }
+  expect([isTreeUnknown(start), latestTree(start)]).toEqual([false, { tree: tree(1), from: 'start' }])
+
+  // Streams: their builds record no tree, so the tree and the change file of the run's start are not the merged code.
+  const streams = submitted(start, sub({ kind: 'build', summary: 's', markdown: 'b', part: 'ios' }), { ...at, kind: 'build', part: 'ios' })
+  expect([isTreeUnknown(streams), latestTree(streams)]).toEqual([true, null])
+  const merged = factsText(streams, 'reviewer', NOW)
+  expect(merged).toContain('Latest tree: not recorded for the latest build, so no change file is named here: use the diff command your brief gives.')
+  expect(merged).not.toMatch(/Change file|Fix file|Git:/)
+  expect(merged).not.toContain(tree(1))
+
+  // A build with a tree, a grade, then a build without one: unknown, until something records a tree again.
+  let run = submitted(start, build, { ...at, kind: 'build', tree: tree(2) })
+  run = submitted(run, grade, { ...at, kind: 'grade', tree: tree(2) })
+  expect(latestTree(run)).toEqual({ tree: tree(2), from: 'grade' })
+  run = submitted(run, build, { ...at, kind: 'build', round: 1 })
+  expect([isTreeUnknown(run), latestTree(run), gradedTree(run)]).toEqual([true, null, tree(2)])
+  expect(factsText(run, 'grader', NOW)).not.toMatch(/Change file|Fix file/)
+  // A review after it records nothing and changes nothing; a grade records the tree it judged, and the older change file says it is older.
+  run = submitted(run, sub({ kind: 'review', summary: 's', markdown: 'r', findings: [] }), { ...at, kind: 'review', round: 1 })
+  expect(isTreeUnknown(run)).toBe(true)
+  run = submitted(run, grade, { ...at, kind: 'grade', round: 1, tree: tree(3) })
+  expect([isTreeUnknown(run), latestTree(run)]).toEqual([false, { tree: tree(3), from: 'grade' }])
+  expect(factsText(run, 'developer', NOW)).toContain(`Change file: /runs/x/change.diff (base ${BASE.slice(0, 12)} → tree ${tree(1).slice(0, 12)} · older than the latest tree)`)
+
+  // A git problem from the run's start is told by what is missing now: only the change file, everything, then nothing.
+  const noBase: Run = { ...feature(), git: { checkout: '/repo', base: '', baseFrom: '', startTree: tree(1), problem: 'no diff base: HEAD has no merge base with origin/main or main' } }
+  expect(factsText(noBase, 'qa', NOW)).toContain('Git: no diff base: HEAD has no merge base with origin/main or main. No change file was recorded: use the diff command your brief gives.')
+  expect(factsText(noBase, 'qa', NOW)).not.toContain('No tree id')
+  const noStart: Run = { ...feature(), git: { checkout: '/repo', base: BASE, baseFrom: 'main', problem: 'git did not start, or did not answer in 120 s' } }
+  expect(factsText(noStart, 'qa', NOW)).toContain('No tree id or change file was recorded')
+  const healed = submitted({ ...noStart, git: { checkout: '/repo', base: BASE, baseFrom: 'main', problem: 'git did not start, or did not answer in 120 s', change: git.change } }, build, { ...at, kind: 'build', tree: tree(1) })
+  expect(factsText(healed, 'qa', NOW)).not.toContain('Git:')
+
+  // A Constraints section in a brief's markdown: a heading, a numbered heading, a bold label or a plain label; not a word in a sentence.
+  for (const text of ['## Constraints\n- a', '# Brief\n\n### 3. Constraints', '**Constraints**\n- a', '- **Constraints:** a', 'Constraints: a, b']) expect(hasConstraintsSection(text)).toBe(true)
+  for (const text of ['# Brief', 'Constraints of the API are loose.', 'There are no constraints.', '## Unconstrained']) expect(hasConstraintsSection(text)).toBe(false)
 })
