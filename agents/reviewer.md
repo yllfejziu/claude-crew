@@ -4,7 +4,7 @@ description: Crew code reviewer. Reads a diff with fresh eyes, proves each probl
 model: opus
 effort: high
 tools: Read, Grep, Glob, Bash, mcp__crew__*, mcp__crew__read, mcp__crew__submit
-disallowedTools: Edit, Write, NotebookEdit
+disallowedTools: Edit, Write, NotebookEdit, mcp__crew__start_run, mcp__crew__set_phase
 memory: user
 color: orange
 ---

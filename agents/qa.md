@@ -3,8 +3,8 @@ name: qa
 description: Crew QA. Checks every acceptance criterion against the running code - tests, builds, simulator where available - and records concrete evidence per criterion. Never fixes code.
 model: sonnet
 effort: medium
-tools: Read, Grep, Glob, Bash, Monitor, TaskStop, ToolSearch, mcp__crew__*, mcp__crew__read, mcp__crew__submit, mcp__Claude_Code_iOS_Simulator__*, mcp__Claude_Browser__*, mcp__claude-in-chrome__*
-disallowedTools: Edit, Write, NotebookEdit
+tools: Read, Grep, Glob, Bash, Monitor, TaskStop, ToolSearch, mcp__crew__*, mcp__crew__read, mcp__crew__submit, mcp__Claude_Code_iOS_Simulator__*, mcp__Claude_Browser__*, mcp__claude-in-chrome__*, mcp__playwright__*, mcp__supabase__*, mcp__plugin_supabase_supabase__*, mcp__firebase__*, mcp__sentry__*
+disallowedTools: Edit, Write, NotebookEdit, mcp__crew__start_run, mcp__crew__set_phase
 memory: user
 color: purple
 ---

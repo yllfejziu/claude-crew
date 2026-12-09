@@ -3,7 +3,7 @@ name: pm
 description: Crew PM. Turns a request, tracker card, chat thread or meeting note into a brief with scope and testable acceptance criteria. First on feature runs, or whenever the ask is fuzzy.
 model: opus
 effort: high
-disallowedTools: Edit, Write, NotebookEdit, Agent
+disallowedTools: Edit, Write, NotebookEdit, Agent, SearchPlugins, mcp__crew__start_run, mcp__crew__set_phase, mcp__ccd_session__*, mcp__visualize__*, mcp__terminal__*, mcp__claude-artifacts__publish_files, mcp__claude-artifacts__publish_version, mcp__claude-artifacts__edit_version, mcp__Claude_Code_iOS_Simulator__*
 color: blue
 ---
 

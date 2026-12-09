@@ -538,17 +538,16 @@ const tree = (n: number): string => String(n).repeat(40)
 
 /**
  * A world with a repository at /repo. `repo.tree` is the tree id the code has now (a test changes it to edit the
- * code); a diff "writes" a file that names its two ids. `repo.hasOrigin`, `repo.hangs` and `repo.addFails` set up
+ * code); a diff "writes" a file that names its two ids. `repo.hangs` and `repo.addFails` set up
  * the failures.
  */
 function gitWorld(on: On) {
-  const repo = { tree: tree(1), hasOrigin: true, hangs: false, addFails: false }
+  const repo = { tree: tree(1), hangs: false, addFails: false }
   const seen = world(on, (args, call) => {
     const ok = (stdout = ''): Ran => ({ exitCode: 0, stdout: `${stdout}\n`, stderr: '' })
     const no: Ran = { exitCode: 1, stdout: '', stderr: '' }
     if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return ok('/repo')
-    if (args[0] === 'merge-base') return args[2] === 'origin/main' && !repo.hasOrigin ? no : ok(BASE)
-    if (args[0] === 'rev-parse' && args.includes('--end-of-options')) return args.at(-1) === 'release^{commit}' ? ok(OTHER_BASE) : no
+    if (args[0] === 'rev-parse' && args.includes('--end-of-options')) return args.at(-1) === 'release^{commit}' ? ok(OTHER_BASE) : args.at(-1) === 'origin/main^{commit}' ? ok(BASE) : no
     if (args[0] === 'rev-parse' && args[1] === '--git-path') return ok(`.git/index\n.git/${args[4] ?? ''}`)
     if (args[0] === 'rev-parse' && String(args.at(-1)).endsWith('^{tree}')) return ok(tree(0))
     if (args[0] === 'add') {
@@ -885,7 +884,7 @@ test('a report waits for the checks a build is owed, and the check record reads 
 })
 
 const GIT_DIR = '/Users/test/.claude/crew/runs/20261104-1500-cart-total'
-const startCart = ($: Engine, more: Record<string, unknown> = {}) => crewTool($, { tool: 'mcp__crew__start_run', tool_use_id: 'g1', title: 'Cart total', size: 'M', task: 'Fix the cart total', repo: 'shop @ fix/cart', ...more })
+const startCart = ($: Engine, more: Record<string, unknown> = {}) => crewTool($, { tool: 'mcp__crew__start_run', tool_use_id: 'g1', title: 'Cart total', size: 'M', task: 'Fix the cart total', repo: 'shop @ fix/cart', base: 'origin/main', ...more })
 const submitKind = ($: Engine, kind: string, more: Record<string, unknown> = {}) => crewTool($, { tool: 'mcp__crew__submit', tool_use_id: `g-${kind}`, kind, summary: 's', markdown: kind, ...more })
 const gradeOf = (verdict: 'pass' | 'fail') => ({ grade: { verdict, score: verdict === 'pass' ? 92 : 60, criteria: [], fixes: verdict === 'pass' ? [] : [{ title: 'Round the total half up' }] } })
 
@@ -893,7 +892,7 @@ test('a build submit takes the tree id itself and writes the change file, throug
   const { files, calls, repo, prompts } = gitWorld(on)
   const started = String((await startCart($)).result)
   // The code already differs from the base when the run starts (a review of a branch), so the change file is there at once.
-  expect(started).toContain(`Checkout: /repo, diff base ${BASE.slice(0, 12)} (origin/main). Each build submit records the code's tree id and writes the change file; the change so far is in ${GIT_DIR}/change.diff.`)
+  expect(started).toContain(`Checkout: /repo, diff base ${BASE.slice(0, 12)} (origin/main). Each build submit records the code's tree id and writes the change file; what already differs from that base is in ${GIT_DIR}/change.diff.`)
   expect(files.get(`${GIT_DIR}/change.diff`)).toBe(`diff ${BASE} ${tree(1)} in /repo`)
 
   repo.tree = tree(2)
@@ -1003,13 +1002,22 @@ test('a fix round writes the fix file from the graded tree, the report compares 
   expect(String((await submitKind($, 'report')).result)).toBe(`Saved the report to ${GIT_DIR}/report.md.`)
 })
 
-test('a stream\'s build does no git, and start_run finds the checkout and the base it is given or falls back', { options: ZONE }, async ($, on) => {
-  const { calls, repo } = gitWorld(on)
-  repo.hasOrigin = false
-  const started = String((await startCart($, { checkout: '/elsewhere/wt' })).result)
-  expect(started).toContain(`Checkout: /repo, diff base ${BASE.slice(0, 12)} (main).`)
+test('a stream\'s build does no git, and start_run measures from the code as it is unless a base is given', { options: ZONE }, async ($, on) => {
+  const { calls, repo, files } = gitWorld(on)
+  // No base given: the run builds, so the change is measured from the code as the run found it, and nothing the
+  // branch already had is in the change file. No change file exists until a build is submitted.
+  const started = String((await startCart($, { checkout: '/elsewhere/wt', base: undefined })).result)
+  expect(started).toContain(`Checkout: /repo, diff base ${tree(1).slice(0, 12)} (the code when the run started). Each build submit records the code's tree id and writes the change file.`)
+  expect(started).not.toContain('already differs')
+  expect(files.has(`${GIT_DIR}/change.diff`)).toBe(false)
   expect(calls.find(c => c.argv.join(' ') === 'git rev-parse --show-toplevel')?.cwd).toBe('/elsewhere/wt')
-  expect(calls.filter(c => c.argv[1] === 'merge-base').map(c => c.argv.at(-1))).toEqual(['origin/main', 'main'])
+  expect(calls.some(c => c.argv[1] === 'merge-base')).toBe(false)
+  repo.tree = tree(2)
+  expect(String((await submitKind($, 'build')).result)).toBe(`Saved the build to ${GIT_DIR}/build.md. Tree ${tree(2)}; change file ${GIT_DIR}/change.diff (base ${tree(1).slice(0, 12)} → ${tree(2).slice(0, 12)}).`)
+  expect(files.get(`${GIT_DIR}/change.diff`)).toBe(`diff ${tree(1)} ${tree(2)} in /repo`)
+  // The saved build names the code it is about.
+  expect(files.get(`${GIT_DIR}/build.md`)).toMatch(new RegExp(`^<!-- build by lead · .* · tree ${tree(2)} -->`))
+  repo.tree = tree(1)
   const before = calls.length
   const part = await submitKind($, 'build', { part: 'ios' })
   expect(String(part.result)).toBe(`Saved the build (ios) to ${GIT_DIR}/build-ios.md.`)

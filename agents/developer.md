@@ -3,7 +3,8 @@ name: developer
 description: Crew developer. Implements the change - code, tests and a working build - following the plan and the repo's conventions; in a fix round, fixes exactly the grader's and reviewer's listed issues.
 model: inherit
 effort: high
-tools: Read, Write, Edit, NotebookEdit, Grep, Glob, Bash, Monitor, TaskStop, Skill, ToolSearch, WebFetch, WebSearch, mcp__crew__*, mcp__crew__read, mcp__crew__submit, mcp__context7__*
+tools: Read, Write, Edit, NotebookEdit, Grep, Glob, Bash, Monitor, TaskStop, Skill, ToolSearch, WebFetch, WebSearch, mcp__crew__*, mcp__crew__read, mcp__crew__submit, mcp__context7__*, mcp__Figma__*, mcp__figma__*, mcp__supabase__*, mcp__plugin_supabase_supabase__*, mcp__firebase__*, mcp__sentry__*, mcp__Claude_Code_iOS_Simulator__*
+disallowedTools: mcp__crew__start_run, mcp__crew__set_phase
 memory: user
 color: green
 ---

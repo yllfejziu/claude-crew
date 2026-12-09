@@ -85,16 +85,22 @@ async function folderFor($: EngineInterface, settings: Settings): Promise<string
   return settings.runsFolder.replace(/^~(?=\/|$)/, home).replace(/\/+$/, '')
 }
 
+/** What a run's change is measured from when the lead names no base: the code as the run found it. */
+const FROM_START = 'the code when the run started'
+
 /**
- * What the run knows about its checkout: where it is, the commit the change is measured from, and the tree it
- * starts on. Code that already differs from the base (a review of a branch) gets its change file at once.
+ * What the run knows about its checkout: where it is, what the change is measured from, and the tree it starts on.
+ * A run that builds measures from the code as it found it, committed or not, so the change file holds what the run
+ * changed and nothing the branch already had. A run that reviews or tests existing work is given its base, and gets
+ * its change file at once.
  */
 async function gitFor($: EngineInterface, dir: string, givenCheckout: string | undefined, givenBase: string | undefined): Promise<RunGit> {
   const top = await checkoutOf($, givenCheckout)
   if (!top.ok || top.value === '') return { checkout: givenCheckout ?? '', base: '', baseFrom: '', problem: top.ok ? 'git named no checkout' : top.why }
   const checkout = top.value
-  const base = await baseOf($, checkout, givenBase)
   const start = await treeOf($, checkout)
+  if (givenBase === undefined) return start.ok ? { checkout, base: start.value, baseFrom: FROM_START, startTree: start.value } : { checkout, base: '', baseFrom: '', problem: start.why }
+  const base = await baseOf($, checkout, givenBase)
   const git: RunGit = { checkout, base: base.ok ? base.sha : '', baseFrom: base.ok ? base.from : '', ...(start.ok ? { startTree: start.value } : {}) }
   if (!base.ok) return { ...git, problem: base.why }
   if (!start.ok) return { ...git, problem: start.why }
@@ -132,9 +138,9 @@ async function startRunCall($: EngineInterface, settings: Settings, input: Recor
   const run: Run = { ...started, git }
   const gitLine =
     git.checkout !== '' && git.base !== ''
-      ? `Checkout: ${git.checkout}, diff base ${shortId(git.base)} (${git.baseFrom}). Each build submit records the code's tree id and writes the change file${git.change === undefined ? '' : `; the change so far is in ${git.change.path}`}.${git.problem === undefined ? '' : ` Git: ${git.problem}.`}`
+      ? `Checkout: ${git.checkout}, diff base ${shortId(git.base)} (${git.baseFrom}). Each build submit records the code's tree id and writes the change file${git.change === undefined ? '' : `; what already differs from that base is in ${git.change.path}`}.${git.problem === undefined ? '' : ` Git: ${git.problem}.`}`
       : git.checkout !== '' && git.startTree !== undefined
-        ? `Checkout: ${git.checkout}. Git: ${git.problem ?? 'no diff base'}. Builds record a tree id but no change file: pass base to start_run to get one.`
+        ? `Checkout: ${git.checkout}. Git: ${git.problem ?? 'no diff base'}. Builds record a tree id but no change file: start the run again with a base git knows, or without one.`
         : `Git: ${git.problem ?? 'no checkout'}. The run goes on without tree ids or change files${git.checkout === '' ? '' : ' until git answers in the checkout'}.`
   const before = await read($, runState)
   const replaced = isRunOpen(before) ? `\nNote: the run "${before.title}" was still open (it has no report). Its folder stays as it is: ${before.dir}` : ''
@@ -228,6 +234,8 @@ async function submitCall($: EngineInterface, input: Record<string, unknown>, ag
   if (structured !== null) await $.fs.write(`${run.dir}/${name}.json`, `${JSON.stringify(structured, null, 2)}\n`)
   // The deliverable is saved; only now the git work, which may fail or take long without losing it.
   const code = await codeFor($, run, parsed.kind, parsed.part).catch((): Code => ({ note: ' Not recorded: the tree id (git did not run).' }))
+  // The saved file names the code it is about, so the run folder alone tells which build was graded.
+  if (code.tree !== undefined) await $.fs.write(path, `<!-- ${parsed.kind}${partNote} by ${by} · ${fullStamp(at)} · tree ${code.tree} -->\n\n${parsed.markdown}\n`).catch(() => undefined)
   const next = await update($, runState, current => {
     const artifact = { kind: parsed.kind, path, summary: parsed.summary, round: current.round, at, by, ...(parsed.part === '' ? {} : { part: parsed.part }), ...(code.tree === undefined ? {} : { tree: code.tree }) }
     const after = submitted(current, parsed, artifact)
@@ -305,7 +313,7 @@ export const register: Register = (on, options) => {
           task: { type: 'string', description: "The user's request, word for word." },
           repo: { type: 'string', description: 'Repo and branch, e.g. "acme/shop-app @ fix/cart-total".' },
           checkout: { type: 'string', description: "Absolute path of the checkout the roles work in; default this session's folder." },
-          base: { type: 'string', description: 'Git ref the change is measured from; default the merge base with origin/main, then main.' },
+          base: { type: 'string', description: 'Leave out on a run that builds: the change is then measured from the code as it is now, committed or not. Give a git ref (the PR base branch, main) only when the run reviews or tests work that already exists, or continues work already under way in the checkout.' },
           phases: {
             type: 'array',
             description: "The run's phases in order; leave out for the size's default line-up.",

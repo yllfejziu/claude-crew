@@ -70,37 +70,41 @@ Roles save what they learn about a repo (build commands, recurring pitfalls) to 
 
 ## Tools each role gets
 
-The five roles that work on the code (Architect, Developer, Reviewer, QA, Grader) each have a `tools:` line in their file in `agents/` and can call nothing else. PM and Designer read the outside world (trackers, chat, Figma) and run once per run, so they have no list: every connector you have stays reachable to them under whatever name it has, and their file only denies editing and starting agents (`disallowedTools`).
+A role pays for every tool it carries, on every step, so each role file in `agents/` says what the role gets. No role can start agents, start a run or move its rail.
 
 | Role | File | Tools |
 |---|---|---|
-| Architect, Reviewer, Grader | `agents/architect.md`, `reviewer.md`, `grader.md` | reading, search, shell, the crew tools |
-| Developer | `agents/developer.md` | those, plus editing, skills, web, background commands, and the `context7` docs server |
-| QA | `agents/qa.md` | reading, search, shell, background commands, and the simulator and browser servers of the Claude desktop app and Claude in Chrome |
-| PM, Designer | `agents/pm.md`, `designer.md` | everything the session has, except editing files and starting agents |
+| Architect, Reviewer, Grader | `agents/architect.md`, `reviewer.md`, `grader.md` | reading, search, shell and the crew tools, nothing else |
+| Developer | `agents/developer.md` | those, plus editing, skills, web, and these servers when you have them: `context7`, `Figma`, `supabase`, `firebase`, `sentry`, the iOS simulator |
+| QA | `agents/qa.md` | reading, search, shell, and these servers: the browser, Claude in Chrome, the iOS simulator, `playwright`, `supabase`, `firebase`, `sentry` |
+| PM, Designer | `agents/pm.md`, `designer.md` | everything the session has, except editing files, publishing artifacts and the app's own surfaces |
 
-A server on a role's line that you don't have is skipped. Developer and QA also have `ToolSearch`, which loads the tools of the servers on their line when they need them. A role's hand-back to the lead is added by Claude Code itself.
+A server on a role's line that you don't have is skipped. A tool is loaded only when a role needs it, but the role is told the name of every tool in its reach at the start, and those names are what costs: every connector in reach adds about 37,000 tokens (measured below). So the five roles that work on the code name their servers, and PM and Designer, which read trackers, chat and designs under whatever name your connectors have and run once per run, keep everything.
 
-**Giving a role more tools.** Add the tool, or `mcp__<server>__*` for every tool of one MCP server or connector, to the `tools:` line (line 6) of that role's file. `/mcp` lists your servers; a tool's full name is `mcp__<server>__<tool>`. A connector added on claude.ai can have an id for its server name, and a server that a plugin ships is named `plugin_<plugin>_<server>`. There is no entry for "every connector": on a `tools:` line Claude Code 2.1.335 takes `mcp__*` for no tool at all. And there is no setting for this, because Claude Code fixes an agent's tools when it loads the agent file and a plugin cannot change them when the agent starts. So the edit lives in your copy of the plugin (a clone you run with `--plugin-dir`, or a fork you install from), and an update of the plugin replaces the file.
+**When a role must use a connector that is not on its line**, two ways. For one task: the lead has every tool, reads the Figma frame, the table or the card itself and puts what the role needs in its brief (the skill tells it to). For good: add `mcp__<server>__*` to the `tools:` line of that role's file. `/mcp` lists your servers; a connector added on claude.ai can have an id for its server name, and a server that a plugin ships is named `plugin_<plugin>_<server>`. There is no setting for this, because Claude Code fixes an agent's tools when it loads the agent file. So the edit lives in your copy of the plugin (a clone you run with `--plugin-dir`, or a fork you install from), and an update of the plugin replaces the file.
 
 After an edit, `node tests/roles.check.mjs` checks every role's file.
 
 ## What a run costs
 
-A role pays for every tool it could call, on every step it takes. Measured in a session with many connectors, before roles had tool lists: a reviewer given a prompt that calls no tools started at 86,298 tokens (54 tools defined in full, 670 more listed by name); an agent with three tools started at 13,602. Each tool call reads that start again, mostly from the cache, so a no-finding review of a small diff cost $1.56 and $1.73 on 17 and 13 tool calls. That is why the roles that run in every round have short tool lists, and why the run's facts ride on the prompt instead of being fetched call by call.
+A role pays for every tool it could call, on every step it takes. Measured in a session with many connectors, before roles had tool lists: a reviewer given a prompt that calls no tools started at 86,298 tokens (54 tools defined in full, about 700 more listed by name); an agent with three tools started at 13,602. Each tool call reads that start again, mostly from the cache, so a no-finding review of a small diff cost $1.56 and $1.73 on 17 and 13 tool calls.
 
-The same measurement with the tool lists, in the same setup:
+The same measurement with tool lists, in the same setup:
 
-| Role | Tokens at start | Tools defined in full |
-|---|---|---|
-| Reviewer | 18,865 (was 86,298) | 7 (was 54) |
-| Grader | 13,529 | 7 |
-| Architect | 17,482 | 7 |
-| QA | 31,220 | 28, the browser and simulator tools among them |
-| Developer | 33,413 | 13 |
-| PM | 82,168 | 53: no tool list, on purpose |
+| Role | Tokens at start | Tools defined in full | Tool names listed |
+|---|---|---|---|
+| Reviewer | 18,162 (was 86,298) | 6 (was 54) | 0 (was about 700) |
+| Grader | 12,817 | 5 | 0 |
+| Architect | 16,702 | 5 | 0 |
+| QA, browser and simulator only | 31,220 | 28 | 23 |
+| Developer, docs server only | 33,413 | 13 | 5 |
+| Developer, every connector in reach | 70,267 | 19 | about 660 |
+| PM | 72,242 | 39 | about 720 |
+| Designer | 72,604 | 40 | about 700 |
 
-These are starting sizes, not the price of a run: what a run saves depends on how many steps each role takes. The designer was not measured; like the PM it has no tool list.
+The two developer rows are the lesson: six more tools in full, and 37,000 more tokens, nearly all of it the list of names. Developer and QA now sit between their two rows, depending on which of their named servers you have.
+
+The same small bug fix run twice on a demo repo, before and after (version 0.3.0 against 1.0.0, both a first-try pass): the roles cost $4.31 and then $2.15, the whole run $5.97 and then $3.99. The lead's own cost did not fall.
 
 To measure a role in your own setup, after the plugin reloads: ask Claude to spawn `crew:reviewer` with the prompt "Reply OK. Call no tools." and read its tokens on its card on the board.
 

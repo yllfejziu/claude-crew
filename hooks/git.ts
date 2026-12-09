@@ -49,22 +49,14 @@ export function checkoutOf($: Runner, given?: string): Promise<Got> {
 }
 
 /**
- * The commit the change is measured from, and where it came from. A given ref is resolved to its commit id first, so
- * what reaches `git diff` later is always an id, never text that could be read as an option. Without one: the merge
- * base with origin/main, then with main.
+ * The commit a given ref names: the base of a run that reviews or tests work that already exists. The ref is resolved
+ * to its commit id first, so what reaches `git diff` later is always an id, never text that could be read as an option.
  */
-export async function baseOf($: Runner, checkout: string, given?: string): Promise<{ ok: true; sha: string; from: string } | { ok: false; why: string }> {
-  if (given !== undefined && given !== '') {
-    const got = await git($, checkout, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${given}^{commit}`], 15_000)
-    if (got.ok && TREE.test(got.value)) return { ok: true, sha: got.value, from: given.length > 60 ? `${given.slice(0, 59)}…` : given }
-    // A ref git does not know exits quietly; only a git that did not run or answer adds its own reason.
-    return { ok: false, why: `the diff base given to start_run names no commit${got.ok || got.why.includes('exit code') ? '' : ` (${got.why})`}` }
-  }
-  for (const ref of ['origin/main', 'main']) {
-    const got = await git($, checkout, ['merge-base', 'HEAD', ref], 15_000)
-    if (got.ok && TREE.test(got.value)) return { ok: true, sha: got.value, from: ref }
-  }
-  return { ok: false, why: 'no diff base: HEAD has no merge base with origin/main or main' }
+export async function baseOf($: Runner, checkout: string, given: string): Promise<{ ok: true; sha: string; from: string } | { ok: false; why: string }> {
+  const got = await git($, checkout, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${given}^{commit}`], 15_000)
+  if (got.ok && TREE.test(got.value)) return { ok: true, sha: got.value, from: given.length > 60 ? `${given.slice(0, 59)}…` : given }
+  // A ref git does not know exits quietly; only a git that did not run or answer adds its own reason.
+  return { ok: false, why: `the diff base given to start_run names no commit${got.ok || got.why.includes('exit code') ? '' : ` (${got.why})`}` }
 }
 
 /**

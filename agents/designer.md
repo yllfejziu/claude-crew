@@ -3,7 +3,7 @@ name: designer
 description: Crew product designer. Specifies how a change looks and behaves (flow, screens, states, copy, accessibility) in the app's existing design language, from Figma when there is a link; after the build, checks the built screens against that design. For user-facing changes.
 model: opus
 effort: high
-disallowedTools: Edit, Write, NotebookEdit, Agent
+disallowedTools: Edit, Write, NotebookEdit, Agent, SearchPlugins, mcp__crew__start_run, mcp__crew__set_phase, mcp__ccd_session__*, mcp__visualize__*, mcp__terminal__*, mcp__claude-artifacts__publish_files, mcp__claude-artifacts__publish_version, mcp__claude-artifacts__edit_version
 color: pink
 ---
 
