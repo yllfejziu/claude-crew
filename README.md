@@ -89,6 +89,19 @@ After an edit, `node tests/roles.check.mjs` checks every role's file.
 
 A role pays for every tool it could call, on every step it takes. Measured in a session with many connectors, before roles had tool lists: a reviewer given a prompt that calls no tools started at 86,298 tokens (54 tools defined in full, 670 more listed by name); an agent with three tools started at 13,602. Each tool call reads that start again, mostly from the cache, so a no-finding review of a small diff cost $1.56 and $1.73 on 17 and 13 tool calls. That is why the roles that run in every round have short tool lists, and why the run's facts ride on the prompt instead of being fetched call by call.
 
+The same measurement with the tool lists, in the same setup:
+
+| Role | Tokens at start | Tools defined in full |
+|---|---|---|
+| Reviewer | 18,865 (was 86,298) | 7 (was 54) |
+| Grader | 13,529 | 7 |
+| Architect | 17,482 | 7 |
+| QA | 31,220 | 28, the browser and simulator tools among them |
+| Developer | 33,413 | 13 |
+| PM | 82,168 | 53: no tool list, on purpose |
+
+These are starting sizes, not the price of a run: what a run saves depends on how many steps each role takes. The designer was not measured; like the PM it has no tool list.
+
 To measure a role in your own setup, after the plugin reloads: ask Claude to spawn `crew:reviewer` with the prompt "Reply OK. Call no tools." and read its tokens on its card on the board.
 
 ## The board
